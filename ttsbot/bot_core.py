@@ -77,7 +77,9 @@ class TTSBot(commands.Bot):
         self.tree.on_error = self._on_tree_error
 
     # ------------------------------------------------------------------ prefix
-    async def _get_prefix(self, message: discord.Message) -> str:
+    async def _get_prefix(self, _bot: "TTSBot", message: discord.Message) -> str:
+        # Callback de command_prefix: o discord.py chama com (bot, message). Como
+        # este metodo ja e um metodo ligado, o primeiro parametro e o proprio bot.
         prefix = self.config.prefix or "-"
         if message.guild is None:
             return prefix

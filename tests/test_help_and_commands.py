@@ -104,6 +104,24 @@ def ctx(bot):
     return context
 
 
+async def test_command_prefix_callback_matches_discordpy_signature(bot):
+    guild = FakeGuild(100)
+    channel = FakeTextChannel(200, guild)
+    guild.text_channels.append(channel)
+    author = FakeMember(id=444, name="tester", guild=guild)
+    message = FakeMessage("", author, guild, channel)
+
+    # discord.py 2.7 chama command_prefix(bot, message); o bot precisa aceitar
+    # os dois argumentos e devolver o prefixo global ou o do servidor.
+    assert await bot.get_prefix(message) == "-"
+
+    await bot.db.update_guild(100, prefix="!")
+    assert await bot.get_prefix(message) == "!"
+
+    dm_message = FakeMessage("", author, None, channel)
+    assert await bot.get_prefix(dm_message) == "-"
+
+
 def sent_embed(ctx) -> discord.Embed:
     assert ctx.channel.sent, "nothing was sent"
     _args, kwargs = ctx.channel.sent[-1]
