@@ -152,7 +152,7 @@ Arquivos do site:
 | --- | --- |
 | `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil mínimo + configurador do bot, login admin e painel admin. |
 | `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, formulário do configurador e detalhes do admin). |
-| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas e dados detalhados do perfil (para o admin), configurador do bot e preferências locais. |
+| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas e dados detalhados do perfil (para o admin), convite do bot com servidor escolhido, configurador do bot e preferências locais. |
 | `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão e bloco “Dados completos do perfil (admin)” em cada utilizador. |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
 | `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
@@ -179,11 +179,13 @@ Arquivos do site:
    > O escopo `bot` **não** aparece na lista de escopos do token do Discord (ele apenas adiciona o bot ao servidor). Por isso o
    > site sempre inclui `bot` (e `applications.commands`) no registro quando o retorno veio do fluxo de adicionar o bot.
    > O convite não pede `guilds` (para a tela mostrar somente esses quatro itens); o servidor onde o bot entrou vem de
-   > `guild_id`, e o nome do servidor aparece como `Servidor <id>` no painel admin (o perfil público não mostra mais servidores).
+   > `guild_id`, e o nome do servidor aparece no painel admin (o perfil público não mostra servidores). Quando o convite é
+   > iniciado pelo perfil com um servidor escolhido, o site envia `guild_id` + `disable_guild_select=true` e guarda o nome
+   > escolhido para o registro/admin; sem servidor escolhido, o nome aparece como `Servidor <id>`.
 4. **Perfil público mínimo:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
    `GET /users/@me/guilds` (servidores). No perfil público aparecem somente o **avatar**, o **nome de exibição**, o **`@usuário`**,
-   um aviso de privacidade e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail, verificação de e-mail, idioma,
+   um aviso de privacidade, o **convite do bot com a escolha do servidor** e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail, verificação de e-mail, idioma,
    MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões aceitas, servidores visíveis e as
    respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem mais na tela pública**: ficam guardados apenas no registro
    local deste navegador e são exibidos somente na **área administrativa**.
@@ -194,10 +196,23 @@ Arquivos do site:
    desta atualização não têm esses campos até o utilizador entrar novamente; no admin eles aparecem com o aviso
    “Sem dados detalhados neste registro”.
 
-### Perfil público e configurador do bot
+### Perfil público, convite do bot e configurador
 
-Depois de entrar com o Discord, o utilizador vê o configurador **“Configurar o Legere Bot”**, que monta comandos `/set` prontos
-para colar no canal do Discord do servidor:
+Depois de entrar com o Discord, o perfil mostra o essencial da conta e duas seções:
+
+- **Adicionar o Legere Bot ao seu servidor:** o seletor **“Servidor onde adicionar o bot”** lista os servidores em que o
+  utilizador pode adicionar o bot (proprietário, **Administrador** ou **Gerenciar Servidor**). Ao escolher um servidor e clicar
+  em **Adicionar o Legere Bot**, o site inicia o fluxo `bot_invite` com `guild_id=<servidor>` e `disable_guild_select=true`,
+  então o Discord já abre com aquele servidor selecionado. A opção **“Escolher o servidor no Discord”** mantém o comportamento
+  anterior (o Discord mostra o seletor de servidor). O nome do servidor escolhido é guardado em `sessionStorage`
+  (`ttsbot.oauth_guild_name`) antes do redirecionamento e usado em `botGuildName` no registro/admin, já que o convite não pede o
+  escopo `guilds`. Como o token retornado pelo convite também não tem `guilds`, o seletor de convite e o configurador reutilizam
+  a última lista de servidores gerenciáveis salva neste navegador em `legere.guilds.v1` (atualizada a cada login com o escopo
+  `guilds`) enquanto não houver uma consulta nova. O botão **“Adicionar o Legere Bot ao meu servidor”** da tela “Conectar com
+  o Discord” continua disponível para quem ainda não entrou (nesse caso, o Discord pede para escolher o servidor).
+
+O configurador **“Configurar o Legere Bot”**, logo abaixo, monta comandos `/set` prontos para colar no canal do Discord do
+servidor:
 
 - **Servidor:** o seletor lista somente servidores em que o utilizador pode aplicar configurações segundo `GET /users/@me/guilds`
   (proprietário do servidor, permissão **Administrador** ou **Gerenciar Servidor**). Sem o escopo `guilds` (por exemplo, quem só

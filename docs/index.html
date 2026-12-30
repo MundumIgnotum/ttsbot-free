@@ -48,9 +48,9 @@
     <section id="view-oauth" class="hidden">
       <h2>Conectar com o Discord</h2>
       <p class="muted">
-        Entre com o Discord para ver os dados públicos do seu perfil (e o e-mail, caso você permita)
-        ou adicione o <strong>Legere Bot</strong> ao seu servidor. As permissões que você aceitar
-        ficam registradas neste navegador e aparecem no seu perfil e no painel administrativo.
+        Entre com o Discord para conectar a sua conta e ver, no seu perfil, a lista de servidores
+        para escolher onde adicionar o <strong>Legere Bot</strong> e configurar o bot. As permissões
+        que você aceitar ficam registradas neste navegador e aparecem no painel administrativo.
       </p>
       <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
       <button id="discord-invite" type="button" class="btn discord invite">Adicionar o Legere Bot ao meu servidor</button>
@@ -58,7 +58,9 @@
         Login: escopos <code>identify email guilds messages.read</code>. Adicionar o bot: escopos
         <code>bot identify messages.read applications.commands</code> — o escopo <code>bot</code> é
         obrigatório para usar o Legere Bot. O fluxo usa OAuth2 com PKCE (S256) e nenhum
-        <em>Client Secret</em> é usado ou exposto no site.
+        <em>Client Secret</em> é usado ou exposto no site. Dica: depois de <strong>Entrar com
+        Discord</strong>, o seu perfil mostra a seção <strong>Adicionar o Legere Bot</strong> com os
+        seus servidores para você escolher em qual deles adicionar o bot.
       </p>
 
       <div class="box">
@@ -90,6 +92,23 @@
         assinatura, avatar/banner, flags, servidores, permissões aceitas e respostas da API) ficam
         visíveis somente na <strong>área administrativa</strong>.
       </p>
+
+      <section id="bot-invite-box" class="box config-box">
+        <h3>Adicionar o Legere Bot ao seu servidor</h3>
+        <p class="muted small">
+          Escolha em qual servidor você quer adicionar o Legere Bot. O botão abre a autorização do
+          Discord com esse servidor já selecionado (escopos
+          <code>bot identify messages.read applications.commands</code> e as permissões necessárias
+          para ler mensagens e falar em chamadas de voz). Deixar a opção “Escolher o servidor no
+          Discord” mantém a escolha do servidor na própria tela do Discord.
+        </p>
+        <label for="invite-guild">Servidor onde adicionar o bot</label>
+        <select id="invite-guild"></select>
+        <p id="invite-guild-note" class="muted small"></p>
+        <div class="actions config-actions">
+          <button id="invite-bot" type="button" class="btn primary">Adicionar o Legere Bot</button>
+        </div>
+      </section>
 
       <section id="bot-config-box" class="box config-box">
         <h3>Configurar o Legere Bot</h3>

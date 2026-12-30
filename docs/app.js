@@ -32,6 +32,8 @@ const BOT_INVITE_PERMISSIONS = "137743424";
 const AUTHORIZATIONS_KEY = "legere.authorizations.v1";
 // Preferências do configurador do bot salvas neste navegador (por utilizador + servidor).
 const BOT_CONFIG_KEY = "legere.botconfig.v1";
+// Última lista de servidores gerenciáveis por utilizador (para o convite do bot, que não pede guilds).
+const GUILD_CACHE_KEY = "legere.guilds.v1";
 
 // Campos de texto do configurador -> comando /set equivalente.
 const CONFIG_TEXT_FIELDS = [
@@ -77,6 +79,7 @@ const STORAGE_KEYS = {
   scope: "ttsbot.scope",
   flow: "ttsbot.oauth_flow",
   guildId: "ttsbot.oauth_guild_id",
+  guildName: "ttsbot.oauth_guild_name",
   permissions: "ttsbot.oauth_permissions",
   obtainedAt: "ttsbot.token_obtained_at",
 };
@@ -185,7 +188,7 @@ async function pkceChallenge(verifier) {
   return base64Url(new Uint8Array(digest));
 }
 
-async function startOAuth(flow) {
+async function startOAuth(flow, inviteGuild) {
   if (!oauthUsable()) {
     setGlobalError(
       "O OAuth do Discord só funciona com a página servida por http(s) — publique no GitHub Pages " +
@@ -215,6 +218,7 @@ async function startOAuth(flow) {
   storageSet(STORAGE_KEYS.state, state);
   storageSet(STORAGE_KEYS.verifier, verifier);
   storageSet(STORAGE_KEYS.flow, mode);
+  storageRemove(STORAGE_KEYS.guildName);
 
   const params = new URLSearchParams({
     client_id: CLIENT_ID,
@@ -227,6 +231,20 @@ async function startOAuth(flow) {
   });
   if (mode === "bot_invite") {
     params.set("permissions", BOT_INVITE_PERMISSIONS);
+    // Convite iniciado pelo perfil (com o utilizador já conectado): o servidor escolhido
+    // no site vai pré-selecionado no Discord, sem o seletor de servidor.
+    const guildId =
+      inviteGuild && /^\d{1,25}$/.test(String(inviteGuild.guildId || ""))
+        ? String(inviteGuild.guildId)
+        : "";
+    if (guildId) {
+      const guildName =
+        typeof inviteGuild.guildName === "string" ? inviteGuild.guildName.slice(0, 100) : "";
+      params.set("guild_id", guildId);
+      params.set("disable_guild_select", "true");
+      // O convite não pede o escopo guilds; guarda o nome escolhido para o registro/admin.
+      storageSet(STORAGE_KEYS.guildName, guildName);
+    }
   }
   window.location.assign(`${OAUTH_AUTHORIZE_URL}?${params.toString()}`);
 }
@@ -377,6 +395,7 @@ function clearToken() {
   storageRemove(STORAGE_KEYS.verifier);
   storageRemove(STORAGE_KEYS.flow);
   storageRemove(STORAGE_KEYS.guildId);
+  storageRemove(STORAGE_KEYS.guildName);
   storageRemove(STORAGE_KEYS.permissions);
   storageRemove(STORAGE_KEYS.obtainedAt);
 }
@@ -483,6 +502,7 @@ function normalizeScopes(authInfo, fallback) {
 const configState = {
   userId: "",
   selectedGuild: "",
+  inviteGuildId: "",
   manageableGuilds: [],
 };
 
@@ -525,6 +545,51 @@ function canManageGuild(guild) {
   } catch (_err) {
     return false;
   }
+}
+
+function readGuildCacheStore() {
+  try {
+    const raw = window.localStorage.getItem(GUILD_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (_err) {
+    return {};
+  }
+}
+
+function saveManageableGuilds(userId, guilds) {
+  try {
+    const store = readGuildCacheStore();
+    store[String(userId)] = {
+      guilds: (Array.isArray(guilds) ? guilds : []).map((guild) => ({
+        id: String(guild.id),
+        name: typeof guild.name === "string" ? guild.name : "",
+      })),
+      savedAt: new Date().toISOString(),
+    };
+    // Mantém só os 20 utilizadores mais recentes para o armazenamento não crescer sem limite.
+    const entries = Object.entries(store)
+      .sort((a, b) =>
+        String((b[1] && b[1].savedAt) || "").localeCompare(String((a[1] && a[1].savedAt) || ""))
+      )
+      .slice(0, 20);
+    window.localStorage.setItem(GUILD_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (_err) {
+    /* localStorage indisponível: a lista fica só na memória desta página */
+  }
+}
+
+function loadManageableGuilds(userId) {
+  const store = readGuildCacheStore();
+  const entry = store[String(userId)];
+  if (!entry || !Array.isArray(entry.guilds)) return [];
+  return entry.guilds
+    .filter((guild) => guild && guild.id)
+    .map((guild) => ({
+      id: String(guild.id),
+      name: typeof guild.name === "string" ? guild.name : "",
+    }));
 }
 
 function collectConfigValues() {
@@ -616,11 +681,16 @@ async function copyToClipboard(text, button, label) {
 function resetConfigUI() {
   configState.userId = "";
   configState.selectedGuild = "";
+  configState.inviteGuildId = "";
   configState.manageableGuilds = [];
   const select = $("config-guild");
   if (select) select.replaceChildren();
   const note = $("config-guild-note");
   if (note) note.textContent = "";
+  const inviteSelect = $("invite-guild");
+  if (inviteSelect) inviteSelect.replaceChildren();
+  const inviteNote = $("invite-guild-note");
+  if (inviteNote) inviteNote.textContent = "";
   applyConfigValues({});
   const list = $("config-commands");
   if (list) list.replaceChildren();
@@ -629,16 +699,21 @@ function resetConfigUI() {
   setConfigStatus("");
 }
 
-function renderBotConfig(record, manageableGuilds) {
+function renderBotConfig(record, manageableGuilds, options) {
   if (!record || !record.userId) {
     resetConfigUI();
     return;
   }
+  const fromCache = Boolean(options && options.fromCache);
   if (configState.userId !== String(record.userId)) {
     configState.userId = String(record.userId);
     configState.selectedGuild = "";
+    configState.inviteGuildId = "";
   }
   configState.manageableGuilds = Array.isArray(manageableGuilds) ? manageableGuilds : [];
+  const cacheNote = fromCache ? " (lista do seu último login com o Discord)" : "";
+
+  // Seletor de servidor para salvar as preferências dos comandos /set.
   const select = $("config-guild");
   select.replaceChildren();
   const defaultOption = document.createElement("option");
@@ -661,13 +736,51 @@ function renderBotConfig(record, manageableGuilds) {
   if (configState.manageableGuilds.length) {
     note.textContent =
       `${configState.manageableGuilds.length} servidor(es) em que você pode aplicar configurações ` +
-      "(com Gerenciar Servidor ou Administrador). As preferências salvas ficam neste navegador.";
+      "(com Gerenciar Servidor ou Administrador). As preferências salvas ficam neste navegador" +
+      `${cacheNote}.`;
   } else {
     note.textContent =
       "Nenhum servidor disponível neste acesso (o escopo guilds não foi concedido ou você não " +
       'administra nenhum servidor). Você ainda pode gerar comandos para usar no Discord; para listar ' +
       'seus servidores, use "Entrar com Discord".';
   }
+
+  // Seletor de servidor para adicionar o bot (o convite pré-seleciona o servidor no Discord).
+  const inviteSelect = $("invite-guild");
+  inviteSelect.replaceChildren();
+  const inviteDefault = document.createElement("option");
+  inviteDefault.value = "";
+  inviteDefault.textContent = configState.manageableGuilds.length
+    ? "— Escolher o servidor no Discord —"
+    : "Escolher o servidor no Discord";
+  inviteSelect.append(inviteDefault);
+  for (const guild of configState.manageableGuilds) {
+    const option = document.createElement("option");
+    option.value = guild.id;
+    option.textContent = guild.name || `Servidor ${guild.id}`;
+    inviteSelect.append(option);
+  }
+  if (!configState.manageableGuilds.some((guild) => guild.id === configState.inviteGuildId)) {
+    configState.inviteGuildId = "";
+  }
+  inviteSelect.value = configState.inviteGuildId;
+  const inviteNote = $("invite-guild-note");
+  if (configState.manageableGuilds.length) {
+    inviteNote.textContent =
+      `${configState.manageableGuilds.length} servidor(es) em que você pode adicionar o bot ` +
+      `(com Gerenciar Servidor ou Administrador)${cacheNote}. Escolha um e clique no botão, ou ` +
+      "deixe a opção do Discord para escolher o servidor lá.";
+  } else if (record.scopes && record.scopes.includes("guilds")) {
+    inviteNote.textContent =
+      "Você não administra nenhum servidor com Gerenciar Servidor/Administrador neste acesso. " +
+      "Ao clicar no botão, o Discord permite escolher um servidor em que você tenha essa permissão.";
+  } else {
+    inviteNote.textContent =
+      "Nenhum servidor listado neste acesso (o escopo guilds não foi concedido ou você não administra " +
+      "nenhum servidor). Ao clicar no botão, o Discord pede para escolher o servidor; para listar aqui, " +
+      'use "Entrar com Discord".';
+  }
+
   loadSavedConfigForCurrent();
   renderConfigCommands();
   setConfigStatus("");
@@ -799,25 +912,30 @@ async function loadAuthorizationDetails(token, user) {
     scopes = Array.from(new Set(["bot", "applications.commands", ...scopes]));
   }
 
+  const userId = String(user.id);
   let guilds = [];
   let manageableGuilds = [];
+  let guildsLoaded = false;
   if (scopes.includes("guilds")) {
     try {
       const guildResponse = await fetch(`${API_BASE}/users/@me/guilds`, { headers, cache: "no-store" });
       if (guildResponse.ok) {
         const list = await guildResponse.json();
         if (Array.isArray(list)) {
+          guildsLoaded = true;
           const valid = list.filter((guild) => guild && guild.id);
           guilds = valid.map((guild) => ({
             id: String(guild.id),
             name: typeof guild.name === "string" ? guild.name : "",
             icon: guild.icon || null,
           }));
-          // Só servidores em que o utilizador pode aplicar configurações vão para o configurador.
+          // Só servidores em que o utilizador pode aplicar configurações vão para o
+          // configurador e para o seletor de convite do bot.
           manageableGuilds = valid.filter(canManageGuild).map((guild) => ({
             id: String(guild.id),
             name: typeof guild.name === "string" ? guild.name : "",
           }));
+          saveManageableGuilds(userId, manageableGuilds);
         }
       }
     } catch (_err) {
@@ -825,24 +943,40 @@ async function loadAuthorizationDetails(token, user) {
       manageableGuilds = [];
     }
   }
+  // O convite do bot não pede o escopo guilds; sem uma lista fresca, reaproveita a do
+  // último login deste navegador para o seletor de convite e o configurador continuarem
+  // funcionando (ex.: logo após adicionar o bot ao servidor escolhido no perfil).
+  let guildsFromCache = false;
+  if (!guildsLoaded) {
+    manageableGuilds = loadManageableGuilds(userId);
+    guildsFromCache = manageableGuilds.length > 0;
+  }
 
   const hasBot = invitedFlow || scopes.includes("bot");
   const source = hasBot ? "bot_invite" : "login";
   const pendingGuildId = storageGet(STORAGE_KEYS.guildId);
+  const pendingGuildName = storageGet(STORAGE_KEYS.guildName);
   const botGuildId = hasBot && pendingGuildId ? String(pendingGuildId) : null;
   const matchedGuild = botGuildId
     ? guilds.find((guild) => guild.id === botGuildId)
     : null;
+  // Nome do servidor escolhido no site (salvo antes do redirecionamento) ou da lista em cache.
+  const cachedGuild = botGuildId
+    ? manageableGuilds.find((guild) => guild.id === botGuildId)
+    : null;
+  const botGuildName = matchedGuild && matchedGuild.name
+    ? matchedGuild.name
+    : pendingGuildName || (cachedGuild && cachedGuild.name) || null;
 
   const record = {
     appId: CLIENT_ID,
-    userId: String(user.id),
+    userId,
     username: user.username || "",
     displayName: user.global_name || user.username || "",
     avatar: user.avatar || null,
     scopes,
     botGuildId,
-    botGuildName: matchedGuild ? matchedGuild.name : null,
+    botGuildName,
     guilds,
     // Dados detalhados: NÃO aparecem na tela pública; só no painel administrativo.
     profile: buildProfileDetails(user),
@@ -854,7 +988,7 @@ async function loadAuthorizationDetails(token, user) {
 
   if (appOk && scopes.length) {
     saveAuthorizationRecord(record);
-    renderBotConfig(record, manageableGuilds);
+    renderBotConfig(record, manageableGuilds, { fromCache: guildsFromCache });
   } else {
     resetConfigUI();
   }
@@ -923,6 +1057,15 @@ function bindEvents() {
     loadSavedConfigForCurrent();
     renderConfigCommands();
     setConfigStatus("");
+  });
+  $("invite-guild").addEventListener("change", () => {
+    configState.inviteGuildId = $("invite-guild").value || "";
+  });
+  $("invite-bot").addEventListener("click", () => {
+    const guildId = $("invite-guild").value || "";
+    configState.inviteGuildId = guildId;
+    const guild = configState.manageableGuilds.find((item) => item.id === guildId) || null;
+    void startOAuth("bot_invite", guild ? { guildId: guild.id, guildName: guild.name || "" } : null);
   });
   $("config-save").addEventListener("click", () => {
     if (!configState.userId) return;
