@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, registro das permissões aceitas e **área administrativa criptografada**.
+- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **configurador do bot** para o utilizador montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil).
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
 - **Site (GitHub Pages):** <https://mundumignotum.github.io/ttsbot-free/>
@@ -48,7 +48,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 | Premium via Patreon | Tudo desbloqueado; comandos `/premium` mantidos por compatibilidade |
 | Sem ajuste de tom/volume | `/set voice_tuning pitch|volume` (modo Edge) |
 | Nome fixo "TTS Bot" | Renomeado para **Legere Bot** (`BOT_NAME`, padrão `Legere Bot`); nomes de comandos e comportamento continuam iguais |
-| — | Site estático em `docs/` (GitHub Pages): login OAuth2 com PKCE, registro das permissões aceitas e área admin criptografada (`#admin`) |
+| — | Site estático em `docs/` (GitHub Pages): login OAuth2 com PKCE, configurador do bot (gera comandos `/set`), registro das permissões aceitas e área admin criptografada (`#admin`) com os dados detalhados do perfil |
 
 ---
 
@@ -150,10 +150,10 @@ Arquivos do site:
 
 | Arquivo | Função |
 | --- | --- |
-| `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil, login admin e painel admin. |
-| `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões). |
-| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas. |
-| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto) e painel por permissão. |
+| `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil mínimo + configurador do bot, login admin e painel admin. |
+| `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, formulário do configurador e detalhes do admin). |
+| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas e dados detalhados do perfil (para o admin), configurador do bot e preferências locais. |
+| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão e bloco “Dados completos do perfil (admin)” em cada utilizador. |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
 | `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
 | `docs/.nojekyll` | Faz o Pages publicar os arquivos estáticos diretamente, sem Jekyll. |
@@ -179,13 +179,47 @@ Arquivos do site:
    > O escopo `bot` **não** aparece na lista de escopos do token do Discord (ele apenas adiciona o bot ao servidor). Por isso o
    > site sempre inclui `bot` (e `applications.commands`) no registro quando o retorno veio do fluxo de adicionar o bot.
    > O convite não pede `guilds` (para a tela mostrar somente esses quatro itens); o servidor onde o bot entrou vem de
-   > `guild_id`, e o nome do servidor aparece como `Servidor <id>` no perfil e no painel admin.
-4. **Perfil e permissões:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
+   > `guild_id`, e o nome do servidor aparece como `Servidor <id>` no painel admin (o perfil público não mostra mais servidores).
+4. **Perfil público mínimo:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
-   `GET /users/@me/guilds` (nomes dos servidores). A tela mostra os chips de permissões (com `bot` marcado como **obrigatório**),
-   os servidores visíveis e as respostas completas da API.
+   `GET /users/@me/guilds` (servidores). No perfil público aparecem somente o **avatar**, o **nome de exibição**, o **`@usuário`**,
+   um aviso de privacidade e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail, verificação de e-mail, idioma,
+   MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões aceitas, servidores visíveis e as
+   respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem mais na tela pública**: ficam guardados apenas no registro
+   local deste navegador e são exibidos somente na **área administrativa**.
 5. **Registro local:** cada retorno é salvo no `localStorage` deste navegador em `legere.authorizations.v1` (até 100 registros,
-   atualizados por `(usuário, origem, servidor do bot)`). Registros de outros aplicativos são descartados.
+   atualizados por `(usuário, origem, servidor do bot)`). Além dos campos básicos (permissões, servidor do bot, lista de
+   servidores), o registro guarda `profile` (campos detalhados normalizados), `rawUser` (resposta de `GET /users/@me`) e
+   `rawAuth` (resposta de `GET /oauth2/@me`). Registros de outros aplicativos são descartados. Registros antigos gravados antes
+   desta atualização não têm esses campos até o utilizador entrar novamente; no admin eles aparecem com o aviso
+   “Sem dados detalhados neste registro”.
+
+### Perfil público e configurador do bot
+
+Depois de entrar com o Discord, o utilizador vê o configurador **“Configurar o Legere Bot”**, que monta comandos `/set` prontos
+para colar no canal do Discord do servidor:
+
+- **Servidor:** o seletor lista somente servidores em que o utilizador pode aplicar configurações segundo `GET /users/@me/guilds`
+  (proprietário do servidor, permissão **Administrador** ou **Gerenciar Servidor**). Sem o escopo `guilds` (por exemplo, quem só
+  adicionou o bot pelo site), o seletor fica com a opção geral “Sem servidor” e o configurador continua gerando comandos pessoais.
+- **Configurações do servidor:** `command_prefix` → `/set command_prefix prefix:<valor>`, `required_prefix` →
+  `/set required_prefix tts_prefix:<valor>`, `server_mode` → `/set server_mode mode:<edge|gtts|espeak>`, `server_voice` →
+  `/set server_voice voice:<valor>`, `xsaid`, `autojoin`, `botignore`, `require_voice`, `audience_ignore`, `text_in_voice`,
+  `skip_emoji` e `translation` → `/set <nome> value:true|false`, `translation_lang` → `/set translation_lang target_lang:<valor>`,
+  `msg_length` → `/set msg_length seconds:<valor>`, `char_limit` / `queue_limit` → `/set <nome> value:<valor>` e
+  `repeated_characters` → `/set repeated_characters value:<valor>`.
+- **Preferências pessoais:** `voice` → `/set voice voice:<valor>`, `mode` → `/set mode mode:<edge|gtts|espeak>`,
+  `speaking_rate` → `/set speaking_rate speaking_rate:<valor>`, tom/volume → `/set voice_tuning pitch value:<valor>` e
+  `/set voice_tuning volume value:<valor>` (somente modo Edge; −50 a 50 Hz e −90 a 100%), e `nick` → `/set nick nickname:<valor>`.
+- Valores com espaço são colocados entre aspas (`"..."`) nos comandos gerados. Cada comando tem botão **Copiar** e há o botão
+  **Copiar todos os comandos**.
+- **Preferências locais:** os campos preenchidos podem ser salvos no `localStorage` (`legere.botconfig.v1`), separados por
+  `${userId}|${guildId || "global"}`; trocar o servidor no seletor carrega as preferências salvas daquele contexto e **Limpar
+  preferências** remove apenas as do contexto atual.
+- **Limite do site estático:** o site não tem backend e **não altera o banco de dados do bot diretamente**. Ele apenas gera os
+  comandos `/set`; o Legere Bot aplica cada configuração quando o utilizador os envia no Discord (por isso as opções de servidor
+  exigem que o utilizador tenha permissão de Administrador/Gerenciar Servidor no Discord). Use `/settings` para conferir os valores
+  atuais e `/setup` para escolher o canal de texto.
 
 ### Escopos exibidos no painel admin
 
@@ -218,6 +252,12 @@ A área admin fica no rodapé do site (**Área administrativa**, link `#admin`) 
 - **Painel:** após o login, o painel combina o blob criptografado com os registros locais deste navegador, mostra o resumo,
   as abas por permissão, as colunas de utilizadores e servidores, permite **baixar os registros locais em JSON**
   (`legere-admin-local.json`) e **limpar os registros locais**.
+- **Dados completos do perfil (admin):** cada cartão de utilizador tem um bloco expansível `<details>` com ID, nome de usuário,
+  nome de exibição, discriminador, e-mail, e-mail verificado, idioma (locale), MFA ativo, assinatura (Nitro), avatar/banner (hash),
+  cor de destaque, flags públicas, flags, conta do sistema, chips dos servidores visíveis pelo escopo `guilds` (até 30 + “+N
+  outro(s)”) e, em `<details>` aninhados, as respostas completas de `GET /users/@me` e `GET /oauth2/@me`. Os campos de perfil são
+  agregados dos registros do utilizador (o mais novo sobrescreve campos não nulos; campos que só existem em registros antigos,
+  como o e-mail vindo do login, são preservados). Registros antigos sem esses dados mostram “Sem dados detalhados neste registro”.
 - **Limite honesto do site estático:** o GitHub Pages não tem backend. O blob em `docs/` é público (cifrado) e só é atualizado
   quando você roda o gerador e faz push. Registros feitos por visitantes ficam no `localStorage` de cada navegador; a agregação
   entre navegadores **não é automática**. Para juntar dados de várias pessoas sem backend, cada uma exporta o JSON local pelo painel
@@ -243,6 +283,8 @@ Remove-Item Env:ADMIN_USERNAME, Env:ADMIN_PASSWORD
 - Sem `--input`, o script gera um blob válido com lista vazia (é o estado inicial versionado).
 - Com `--input`, aceita `{ "records": [...] }` (formato exportado pelo painel) ou uma lista `[...]`; normaliza os campos, força `bot`
   em registros de convite e ignora registros inválidos ou de outros aplicativos (o Client ID precisa ser `1587907732684410983`).
+  Os dados detalhados do perfil (`profile`, `rawUser` e `rawAuth`) são preservados no blob cifrado; se `profile` não existir, os
+  campos são derivados de `rawUser` quando possível.
 - Saídas: `docs/admin-config.js` (novo sal + verificador) e `docs/admin-data.enc.json` (novo blob cifrado). Como o sal muda a cada
   execução, rodar o gerador invalida o blob anterior — sempre faça commit dos dois arquivos juntos e use as mesmas credenciais.
 - O script imprime apenas contagens; nunca grava o usuário ou a senha em arquivo.

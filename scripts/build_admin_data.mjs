@@ -89,6 +89,41 @@ function toIdString(value) {
   return "";
 }
 
+function plainObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function profileString(value) {
+  return typeof value === "string" && value ? value : null;
+}
+
+function profileNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function profileBool(value) {
+  return typeof value === "boolean" ? value : null;
+}
+
+function normalizeProfile(raw) {
+  const src = plainObject(raw.profile) || {};
+  const user = plainObject(raw.rawUser) || {};
+  const profile = {
+    discriminator: profileString(src.discriminator) ?? profileString(user.discriminator),
+    email: profileString(src.email) ?? profileString(user.email),
+    verified: profileBool(src.verified) ?? profileBool(user.verified),
+    locale: profileString(src.locale) ?? profileString(user.locale),
+    mfaEnabled: profileBool(src.mfaEnabled) ?? profileBool(user.mfa_enabled),
+    premiumType: profileNumber(src.premiumType) ?? profileNumber(user.premium_type),
+    banner: profileString(src.banner) ?? profileString(user.banner),
+    accentColor: profileNumber(src.accentColor) ?? profileNumber(user.accent_color),
+    publicFlags: profileNumber(src.publicFlags) ?? profileNumber(user.public_flags),
+    flags: profileNumber(src.flags) ?? profileNumber(user.flags),
+    system: profileBool(src.system) ?? profileBool(user.system),
+  };
+  return Object.values(profile).some((value) => value !== null) ? profile : null;
+}
+
 function normalizeRecord(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.appId && String(raw.appId) !== CLIENT_ID) return null;
@@ -138,6 +173,10 @@ function normalizeRecord(raw) {
     botGuildName:
       typeof raw.botGuildName === "string" && raw.botGuildName ? raw.botGuildName : null,
     guilds: guilds.slice(0, 200),
+    // Dados detalhados do perfil: só aparecem no painel administrativo.
+    profile: normalizeProfile(raw),
+    rawUser: plainObject(raw.rawUser),
+    rawAuth: plainObject(raw.rawAuth),
     source,
     acceptedAt,
   };

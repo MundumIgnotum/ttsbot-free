@@ -75,40 +75,194 @@
       <button id="gate-back" type="button" class="btn ghost small">Voltar ao login</button>
     </section>
 
-    <!-- 3) Perfil -->
+    <!-- 3) Perfil e configuração do bot -->
     <section id="view-profile" class="hidden">
       <div class="profile-head">
         <img id="profile-avatar" class="avatar" alt="Avatar do usuário" width="96" height="96">
         <div>
           <h2 id="profile-display" class="profile-name"></h2>
           <p id="profile-handle" class="muted"></p>
-          <span id="profile-badge" class="badge hidden"></span>
         </div>
       </div>
 
-      <dl id="profile-fields" class="fields"></dl>
+      <p class="note">
+        Conta conectada. Os dados detalhados do perfil (ID, nome de usuário, e-mail, idioma, MFA,
+        assinatura, avatar/banner, flags, servidores, permissões aceitas e respostas da API) ficam
+        visíveis somente na <strong>área administrativa</strong>.
+      </p>
 
-      <div id="profile-scopes-box" class="box">
-        <h3>Permissões aceitas neste acesso</h3>
-        <div id="profile-scopes" class="chips"></div>
-        <p id="profile-bot-note" class="muted small hidden"></p>
-        <p id="profile-scopes-note" class="muted small"></p>
-      </div>
+      <section id="bot-config-box" class="box config-box">
+        <h3>Configurar o Legere Bot</h3>
+        <p class="muted small">
+          Monte os comandos <code>/set</code> com as opções abaixo e cole-os no Discord do servidor.
+          O site é estático (sem backend), então ele não altera o bot diretamente: o Legere Bot aplica
+          cada comando quando você o envia. Use <code>/settings</code> para ver os valores atuais e
+          <code>/setup</code> para escolher o canal de texto.
+        </p>
 
-      <div id="profile-guilds-box" class="box hidden">
-        <h3>Servidores visíveis (escopo <code>guilds</code>)</h3>
-        <p id="profile-guilds-count" class="muted small"></p>
-        <div id="profile-guilds" class="chips"></div>
-      </div>
+        <label for="config-guild">Servidor (para salvar as preferências neste navegador)</label>
+        <select id="config-guild"></select>
+        <p id="config-guild-note" class="muted small"></p>
 
-      <details class="raw">
-        <summary>Resposta completa da API (<code>GET /users/@me</code>)</summary>
-        <pre id="profile-raw" class="mono"></pre>
-      </details>
-      <details class="raw">
-        <summary>Resposta completa da API (<code>GET /oauth2/@me</code>)</summary>
-        <pre id="profile-auth-raw" class="mono"></pre>
-      </details>
+        <details class="config-group" open>
+          <summary>Configurações do servidor (pedem permissão de administrador)</summary>
+          <div class="config-grid">
+            <div>
+              <label for="config-prefix">Prefixo dos comandos <code>command_prefix</code></label>
+              <input id="config-prefix" type="text" maxlength="20" placeholder="ex.: -" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-required-prefix">Prefixo obrigatório para TTS <code>required_prefix</code></label>
+              <input id="config-required-prefix" type="text" maxlength="20" placeholder="ex.: !tts" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-server-mode">Modo de voz padrão <code>server_mode</code></label>
+              <select id="config-server-mode">
+                <option value="">Manter como está</option>
+                <option value="edge">edge — Edge Neural TTS (padrão)</option>
+                <option value="gtts">gtts — Google Translate TTS</option>
+                <option value="espeak">espeak — eSpeak NG (local)</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-server-voice">Voz padrão do servidor <code>server_voice</code></label>
+              <input id="config-server-voice" type="text" maxlength="80" placeholder="ex.: pt-BR-FranciscaNeural" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-autojoin">Entrar sozinho na chamada <code>autojoin</code></label>
+              <select id="config-autojoin">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-xsaid">Dizer "&lt;usuário&gt; disse" antes de cada mensagem <code>xsaid</code></label>
+              <select id="config-xsaid">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-botignore">Ignorar mensagens de bots <code>botignore</code></label>
+              <select id="config-botignore">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-require-voice">Exigir estar na chamada de voz <code>require_voice</code></label>
+              <select id="config-require-voice">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-audience-ignore">Ignorar plateia em canais de palco <code>audience_ignore</code></label>
+              <select id="config-audience-ignore">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-text-in-voice">Ler texto em canais de voz <code>text_in_voice</code></label>
+              <select id="config-text-in-voice">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-skip-emoji">Pular emojis ao ler <code>skip_emoji</code></label>
+              <select id="config-skip-emoji">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-translation">Traduzir mensagens antes do TTS <code>translation</code></label>
+              <select id="config-translation">
+                <option value="">Manter como está</option>
+                <option value="true">Ativar</option>
+                <option value="false">Desativar</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-translation-lang">Idioma da tradução <code>translation_lang</code></label>
+              <input id="config-translation-lang" type="text" maxlength="20" placeholder="ex.: pt, en, es" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-msg-length">Tempo máximo por mensagem <code>msg_length</code></label>
+              <input id="config-msg-length" type="text" maxlength="20" placeholder="ex.: 30 ou unlimited" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-char-limit">Máximo de caracteres <code>char_limit</code></label>
+              <input id="config-char-limit" type="text" maxlength="20" placeholder="ex.: 1500 ou unlimited" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-queue-limit">Tamanho máximo da fila <code>queue_limit</code></label>
+              <input id="config-queue-limit" type="text" maxlength="20" placeholder="ex.: 20 ou unlimited" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-repeated-chars">Máximo de caracteres repetidos <code>repeated_characters</code></label>
+              <input id="config-repeated-chars" type="text" maxlength="20" placeholder="ex.: 10, off ou unlimited" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </details>
+
+        <details class="config-group">
+          <summary>Suas preferências pessoais (voz)</summary>
+          <div class="config-grid">
+            <div>
+              <label for="config-voice">Sua voz <code>voice</code></label>
+              <input id="config-voice" type="text" maxlength="80" placeholder="ex.: pt-BR-FranciscaNeural (veja /voices)" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-mode">Seu modo de voz <code>mode</code></label>
+              <select id="config-mode">
+                <option value="">Manter como está</option>
+                <option value="edge">edge — Edge Neural TTS (padrão)</option>
+                <option value="gtts">gtts — Google Translate TTS</option>
+                <option value="espeak">espeak — eSpeak NG (local)</option>
+              </select>
+            </div>
+            <div>
+              <label for="config-speaking-rate">Velocidade da fala <code>speaking_rate</code></label>
+              <input id="config-speaking-rate" type="text" maxlength="20" placeholder="edge/gtts: 0.25 a 4 · espeak: 80 a 450" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-pitch">Tom <code>voice_tuning pitch</code> (Hz, −50 a 50)</label>
+              <input id="config-pitch" type="text" maxlength="10" placeholder="ex.: 5 (só edge)" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-volume">Volume <code>voice_tuning volume</code> (%, −90 a 100)</label>
+              <input id="config-volume" type="text" maxlength="10" placeholder="ex.: 20 (só edge)" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="config-nick">Apelido no "&lt;usuário&gt; disse" <code>nick</code></label>
+              <input id="config-nick" type="text" maxlength="100" placeholder="ex.: Cross" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </details>
+
+        <div class="actions config-actions">
+          <button id="config-save" type="button" class="btn small">Salvar preferências</button>
+          <button id="config-clear" type="button" class="btn ghost small">Limpar preferências</button>
+        </div>
+        <p id="config-status" class="config-status" role="status"></p>
+
+        <h4 class="config-subtitle">Comandos gerados</h4>
+        <p id="config-empty" class="muted small">Altere alguma opção acima para gerar os comandos.</p>
+        <ul id="config-commands" class="config-commands"></ul>
+        <div class="actions">
+          <button id="config-copy" type="button" class="btn primary small">Copiar todos os comandos</button>
+        </div>
+      </section>
 
       <div class="actions">
         <button id="profile-refresh" type="button" class="btn primary">Atualizar dados</button>
@@ -166,7 +320,9 @@
       <p class="muted small">
         Cada aba mostra uma permissão aceita. A permissão <code>bot</code> é obrigatória para usar o
         Legere Bot; as demais só aparecem se o utilizador as tiver concedido. Somente autorizações
-        deste aplicativo (Client ID <code>1587907732684410983</code>) são exibidas.
+        deste aplicativo (Client ID <code>1587907732684410983</code>) são exibidas. Em cada
+        utilizador, abra <strong>Dados completos do perfil (admin)</strong> para ver ID, e-mail,
+        idioma, MFA, flags, servidores visíveis, permissões e as respostas completas da API.
       </p>
       <div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Permissões aceitas"></div>
       <div id="admin-panel" class="admin-panel" role="tabpanel"></div>

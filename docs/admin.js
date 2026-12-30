@@ -278,6 +278,41 @@
   }
 
   /* --------------------------------------------- registros e normalização */
+  function plainObject(value) {
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  }
+
+  function profileString(value) {
+    return typeof value === "string" && value ? value : null;
+  }
+
+  function profileNumber(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+
+  function profileBool(value) {
+    return typeof value === "boolean" ? value : null;
+  }
+
+  function normalizeProfile(raw) {
+    const src = plainObject(raw.profile) || {};
+    const user = plainObject(raw.rawUser) || {};
+    const profile = {
+      discriminator: profileString(src.discriminator) ?? profileString(user.discriminator),
+      email: profileString(src.email) ?? profileString(user.email),
+      verified: profileBool(src.verified) ?? profileBool(user.verified),
+      locale: profileString(src.locale) ?? profileString(user.locale),
+      mfaEnabled: profileBool(src.mfaEnabled) ?? profileBool(user.mfa_enabled),
+      premiumType: profileNumber(src.premiumType) ?? profileNumber(user.premium_type),
+      banner: profileString(src.banner) ?? profileString(user.banner),
+      accentColor: profileNumber(src.accentColor) ?? profileNumber(user.accent_color),
+      publicFlags: profileNumber(src.publicFlags) ?? profileNumber(user.public_flags),
+      flags: profileNumber(src.flags) ?? profileNumber(user.flags),
+      system: profileBool(src.system) ?? profileBool(user.system),
+    };
+    return Object.values(profile).some((value) => value !== null) ? profile : null;
+  }
+
   function normalizeRecord(raw) {
     if (!raw || typeof raw !== "object") return null;
     if (raw.appId && String(raw.appId) !== APP_CLIENT_ID) return null;
@@ -328,6 +363,10 @@
       botGuildName:
         typeof raw.botGuildName === "string" && raw.botGuildName ? raw.botGuildName : null,
       guilds,
+      // Dados detalhados do perfil: exibidos somente no painel administrativo.
+      profile: normalizeProfile(raw),
+      rawUser: plainObject(raw.rawUser),
+      rawAuth: plainObject(raw.rawAuth),
       source,
       acceptedAt,
     };
@@ -396,7 +435,10 @@
           scopes: new Set(),
           hasBot: false,
           botServers: new Map(),
-          guildsCount: 0,
+          guildsMap: new Map(),
+          profile: {},
+          rawUser: null,
+          rawAuth: null,
           updatedAt: "",
         };
         users.set(record.userId, user);
@@ -408,8 +450,25 @@
       user.avatar = record.avatar;
       user.updatedAt = record.acceptedAt || user.updatedAt;
       for (const scope of record.scopes) user.scopes.add(scope);
-      if (record.guilds.length) user.guildsCount = Math.max(user.guildsCount, record.guilds.length);
       if (record.scopes.includes("bot")) user.hasBot = true;
+
+      // Dados detalhados (admin): o registro mais novo sobrescreve campos não nulos;
+      // campos que só existem em registros antigos (ex.: e-mail do login) são preservados.
+      if (record.profile) {
+        for (const [key, value] of Object.entries(record.profile)) {
+          if (value !== null && value !== undefined) user.profile[key] = value;
+        }
+      }
+      if (record.rawUser) user.rawUser = record.rawUser;
+      if (record.rawAuth) user.rawAuth = record.rawAuth;
+      for (const guild of record.guilds) {
+        const previous = user.guildsMap.get(guild.id) || {};
+        user.guildsMap.set(guild.id, {
+          id: guild.id,
+          name: guild.name || previous.name || null,
+          icon: guild.icon || previous.icon || null,
+        });
+      }
 
       if (record.botGuildId) {
         user.hasBot = true;
@@ -546,6 +605,112 @@
     }
   }
 
+  function boolText(value) {
+    if (value === true) return "Sim";
+    if (value === false) return "Não";
+    return "—";
+  }
+
+  function premiumText(value) {
+    if (value === null || value === undefined) return "—";
+    const names = { 0: "Nenhum", 1: "Nitro Classic", 2: "Nitro", 3: "Nitro Basic" };
+    return names[value] ?? `Desconhecido (${value})`;
+  }
+
+  function accentText(value) {
+    if (value === null || value === undefined) return "—";
+    return `#${Number(value).toString(16).padStart(6, "0")}`;
+  }
+
+  function safeJsonText(value) {
+    if (!value) return "";
+    try {
+      const text = JSON.stringify(value, null, 2);
+      return text.length > 30000 ? `${text.slice(0, 30000)}\n… (truncado)` : text;
+    } catch (_err) {
+      return "(não foi possível exibir o JSON)";
+    }
+  }
+
+  function addDetailRow(list, label, value) {
+    const term = el("dt", null, label);
+    const detail = el(
+      "dd",
+      null,
+      value === null || value === undefined || value === "" ? "—" : String(value)
+    );
+    list.append(term, detail);
+  }
+
+  function userDetails(user) {
+    const details = el("details", "raw admin-details");
+    details.append(el("summary", null, "Dados completos do perfil (admin)"));
+
+    const profile = user.profile && typeof user.profile === "object" ? user.profile : {};
+    const profileKeys = Object.keys(profile);
+    const guilds = user.guildsMap ? Array.from(user.guildsMap.values()) : [];
+    const hasProfile = profileKeys.length > 0 || Boolean(user.rawUser);
+
+    if (!hasProfile && !guilds.length && !user.rawAuth) {
+      details.append(
+        el("p", "entity-meta", "Sem dados detalhados neste registro (anterior à atualização do site).")
+      );
+      return details;
+    }
+
+    if (hasProfile) {
+      const list = el("dl", "fields admin-fields");
+      const rawUser = user.rawUser && typeof user.rawUser === "object" ? user.rawUser : {};
+      addDetailRow(list, "ID", user.id);
+      addDetailRow(list, "Nome de usuário", user.username);
+      addDetailRow(list, "Nome de exibição", user.displayName);
+      addDetailRow(list, "Discriminador", profile.discriminator ?? rawUser.discriminator ?? null);
+      addDetailRow(list, "E-mail", profile.email ?? null);
+      addDetailRow(list, "E-mail verificado", boolText(profile.verified));
+      addDetailRow(list, "Idioma (locale)", profile.locale ?? null);
+      addDetailRow(list, "MFA ativo", boolText(profile.mfaEnabled));
+      addDetailRow(list, "Assinatura", premiumText(profile.premiumType));
+      addDetailRow(list, "Avatar (hash)", user.avatar ?? null);
+      addDetailRow(list, "Banner (hash)", profile.banner ?? "nenhum");
+      addDetailRow(list, "Cor de destaque", accentText(profile.accentColor));
+      addDetailRow(list, "Flags públicas", profile.publicFlags ?? null);
+      addDetailRow(list, "Flags", profile.flags ?? null);
+      addDetailRow(list, "Conta do sistema", boolText(profile.system));
+      details.append(list);
+    }
+
+    if (guilds.length) {
+      details.append(
+        el("p", "entity-meta", `Servidores visíveis (escopo guilds): ${guilds.length}`)
+      );
+      const chips = el("div", "chips guild-chips");
+      const shown = guilds.slice(0, 30);
+      for (const guild of shown) {
+        const chip = el("span", "chip", guild.name || `Servidor ${guild.id}`);
+        chip.title = `ID ${guild.id}`;
+        chips.append(chip);
+      }
+      if (guilds.length > shown.length) {
+        chips.append(el("span", "chip", `+${guilds.length - shown.length} outro(s)`));
+      }
+      details.append(chips);
+    }
+
+    if (user.rawUser) {
+      const raw = el("details", "raw");
+      raw.append(el("summary", null, "Resposta completa da API (GET /users/@me)"));
+      raw.append(el("pre", "mono", safeJsonText(user.rawUser)));
+      details.append(raw);
+    }
+    if (user.rawAuth) {
+      const raw = el("details", "raw");
+      raw.append(el("summary", null, "Resposta completa da API (GET /oauth2/@me)"));
+      raw.append(el("pre", "mono", safeJsonText(user.rawAuth)));
+      details.append(raw);
+    }
+    return details;
+  }
+
   function userCard(user) {
     const card = el("article", "entity");
 
@@ -572,11 +737,12 @@
       } else {
         card.append(el("p", "entity-meta", "Permissão bot concedida; servidor não informado."));
       }
-    } else if (user.guildsCount) {
-      card.append(el("p", "entity-meta", `Servidores visíveis via guilds: ${user.guildsCount}`));
+    } else if (user.guildsMap && user.guildsMap.size) {
+      card.append(el("p", "entity-meta", `Servidores visíveis via guilds: ${user.guildsMap.size}`));
     }
 
     card.append(el("p", "entity-date", `Autorizado em ${formatDate(user.updatedAt)}`));
+    card.append(userDetails(user));
     return card;
   }
 

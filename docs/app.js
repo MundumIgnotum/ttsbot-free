@@ -30,6 +30,39 @@ const BOT_INVITE_SCOPES = "bot identify messages.read applications.commands";
 const BOT_INVITE_PERMISSIONS = "137743424";
 // Chave do localStorage compartilhada com admin.js.
 const AUTHORIZATIONS_KEY = "legere.authorizations.v1";
+// Preferências do configurador do bot salvas neste navegador (por utilizador + servidor).
+const BOT_CONFIG_KEY = "legere.botconfig.v1";
+
+// Campos de texto do configurador -> comando /set equivalente.
+const CONFIG_TEXT_FIELDS = [
+  ["config-prefix", (v) => `/set command_prefix prefix:${quoteArg(v)}`],
+  ["config-required-prefix", (v) => `/set required_prefix tts_prefix:${quoteArg(v)}`],
+  ["config-server-voice", (v) => `/set server_voice voice:${quoteArg(v)}`],
+  ["config-translation-lang", (v) => `/set translation_lang target_lang:${quoteArg(v)}`],
+  ["config-msg-length", (v) => `/set msg_length seconds:${quoteArg(v)}`],
+  ["config-char-limit", (v) => `/set char_limit value:${quoteArg(v)}`],
+  ["config-queue-limit", (v) => `/set queue_limit value:${quoteArg(v)}`],
+  ["config-repeated-chars", (v) => `/set repeated_characters value:${quoteArg(v)}`],
+  ["config-voice", (v) => `/set voice voice:${quoteArg(v)}`],
+  ["config-speaking-rate", (v) => `/set speaking_rate speaking_rate:${quoteArg(v)}`],
+  ["config-pitch", (v) => `/set voice_tuning pitch value:${quoteArg(v)}`],
+  ["config-volume", (v) => `/set voice_tuning volume value:${quoteArg(v)}`],
+  ["config-nick", (v) => `/set nick nickname:${quoteArg(v)}`],
+];
+// Selects do configurador -> [id, comando, nome da opção].
+const CONFIG_SELECT_FIELDS = [
+  ["config-autojoin", "autojoin", "value"],
+  ["config-xsaid", "xsaid", "value"],
+  ["config-botignore", "botignore", "value"],
+  ["config-require-voice", "require_voice", "value"],
+  ["config-audience-ignore", "audience_ignore", "value"],
+  ["config-text-in-voice", "text_in_voice", "value"],
+  ["config-skip-emoji", "skip_emoji", "value"],
+  ["config-translation", "translation", "value"],
+  ["config-server-mode", "server_mode", "mode"],
+  ["config-mode", "mode", "mode"],
+];
+const CONFIG_SELECT_VALUES = new Set(["", "true", "false", "edge", "gtts", "espeak"]);
 
 // Portão de demonstração (visível no código-fonte de propósito; não é segurança real).
 const DEMO_USER = "Utilizauser";
@@ -395,14 +428,10 @@ function showProfileView() {
   showView("profile");
   $("profile-error").classList.add("hidden");
   $("profile-error").textContent = "";
-  $("profile-fields").replaceChildren();
-  $("profile-raw").textContent = "";
-  $("profile-auth-raw").textContent = "";
   $("profile-display").textContent = "Carregando...";
   $("profile-handle").textContent = "";
-  $("profile-badge").classList.add("hidden");
   $("profile-avatar").removeAttribute("src");
-  resetPermissions();
+  resetConfigUI();
   void loadProfile();
 }
 
@@ -421,77 +450,15 @@ function avatarUrl(user) {
   return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
 }
 
-function yesNo(value) {
-  if (value === true) return "Sim";
-  if (value === false) return "Não";
-  return "—";
-}
-
-function premiumLabel(value) {
-  const names = { 0: "Nenhum", 1: "Nitro Classic", 2: "Nitro", 3: "Nitro Basic" };
-  return names[value] ?? `Desconhecido (${value ?? "—"})`;
-}
-
-function addField(list, label, value) {
-  const dt = document.createElement("dt");
-  dt.textContent = label;
-  const dd = document.createElement("dd");
-  dd.textContent = value === null || value === undefined || value === "" ? "—" : String(value);
-  list.append(dt, dd);
-}
-
 function renderProfile(user) {
+  // A tela pública mostra apenas o básico da conta (avatar, nome e @usuário).
+  // Os dados completos do perfil ficam no registro local e aparecem só no painel admin.
   const displayName = user.global_name || user.username || "Usuário do Discord";
   const avatar = $("profile-avatar");
   avatar.src = avatarUrl(user);
   avatar.alt = `Avatar de ${displayName}`;
-
   $("profile-display").textContent = displayName;
-  const handle = user.discriminator && user.discriminator !== "0"
-    ? `@${user.username}#${user.discriminator}`
-    : `@${user.username}`;
-  $("profile-handle").textContent = handle;
-
-  const badge = $("profile-badge");
-  if (user.verified === true) {
-    badge.textContent = "E-mail verificado";
-    badge.className = "badge";
-  } else if (user.verified === false) {
-    badge.textContent = "E-mail não verificado";
-    badge.className = "badge unverified";
-  } else {
-    badge.className = "badge hidden";
-  }
-
-  const fields = $("profile-fields");
-  fields.replaceChildren();
-  addField(fields, "ID", user.id);
-  addField(fields, "Nome de usuário", user.username);
-  addField(fields, "Nome de exibição", user.global_name);
-  addField(fields, "Discriminador", user.discriminator);
-  addField(
-    fields,
-    "E-mail",
-    user.email ?? "não fornecido (escopo de e-mail não autorizado)"
-  );
-  addField(fields, "E-mail verificado", yesNo(user.verified));
-  addField(fields, "Idioma (locale)", user.locale);
-  addField(fields, "MFA ativo", yesNo(user.mfa_enabled));
-  addField(fields, "Assinatura", premiumLabel(user.premium_type));
-  addField(fields, "Avatar (hash)", user.avatar ?? "avatar padrão");
-  addField(fields, "Banner (hash)", user.banner ?? "nenhum");
-  addField(
-    fields,
-    "Cor de destaque",
-    user.accent_color === null || user.accent_color === undefined
-      ? null
-      : `#${Number(user.accent_color).toString(16).padStart(6, "0")}`
-  );
-  addField(fields, "Flags públicas", user.public_flags);
-  addField(fields, "Flags", user.flags);
-  addField(fields, "Conta do sistema", yesNo(user.system));
-
-  $("profile-raw").textContent = JSON.stringify(user, null, 2);
+  $("profile-handle").textContent = `@${user.username || "?"}`;
   $("profile-error").classList.add("hidden");
   $("profile-error").textContent = "";
 }
@@ -512,92 +479,198 @@ function normalizeScopes(authInfo, fallback) {
   return Array.from(new Set(list));
 }
 
-function scopeChip(scope) {
-  const chip = document.createElement("span");
-  const mandatory = scope === "bot";
-  chip.className = mandatory ? "chip scope-chip mandatory" : "chip scope-chip";
-  chip.textContent = mandatory ? `${scope} (obrigatório)` : scope;
-  if (mandatory) {
-    chip.title = `Permissão obrigatória para usar o ${BOT_NAME}`;
-  }
-  return chip;
+/* ------------------------------------- configurador do bot (comandos /set) */
+const configState = {
+  userId: "",
+  selectedGuild: "",
+  manageableGuilds: [],
+};
+
+function quoteArg(value) {
+  const text = String(value);
+  return /\s/.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text;
 }
 
-function resetPermissions() {
-  $("profile-scopes").replaceChildren();
-  $("profile-guilds").replaceChildren();
-  $("profile-bot-note").classList.add("hidden");
-  $("profile-bot-note").textContent = "";
-  $("profile-scopes-note").textContent = "Consultando permissões...";
-  $("profile-guilds-box").classList.add("hidden");
-  $("profile-guilds-count").textContent = "";
+function readBotConfigStore() {
+  try {
+    const raw = window.localStorage.getItem(BOT_CONFIG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (_err) {
+    return {};
+  }
 }
 
-function renderPermissions(scopes, record, options) {
-  const appOk = !options || options.appOk !== false;
-  const scopesBox = $("profile-scopes");
-  scopesBox.replaceChildren();
-  if (!scopes.length) {
-    const empty = document.createElement("span");
-    empty.className = "muted small";
-    empty.textContent = "O Discord não retornou permissões para este acesso.";
-    scopesBox.append(empty);
-  } else {
-    for (const scope of scopes) scopesBox.append(scopeChip(scope));
+function writeBotConfigStore(store) {
+  try {
+    window.localStorage.setItem(BOT_CONFIG_KEY, JSON.stringify(store));
+    return true;
+  } catch (_err) {
+    /* localStorage indisponível: as preferências não são salvas */
+    return false;
   }
+}
 
-  const note = $("profile-scopes-note");
-  if (!appOk) {
+function botConfigKey(userId, guildId) {
+  return `${userId}|${guildId || "global"}`;
+}
+
+function canManageGuild(guild) {
+  if (!guild || typeof guild !== "object") return false;
+  if (guild.owner === true) return true;
+  try {
+    const bits = BigInt(String(guild.permissions || "0"));
+    return Boolean(bits & 0x8n) || Boolean(bits & 0x20n); // ADMINISTRATOR | MANAGE_GUILD
+  } catch (_err) {
+    return false;
+  }
+}
+
+function collectConfigValues() {
+  const values = {};
+  for (const [id] of CONFIG_TEXT_FIELDS) {
+    const input = $(id);
+    values[id] = input ? String(input.value || "").trim().slice(0, 200) : "";
+  }
+  for (const [id] of CONFIG_SELECT_FIELDS) {
+    const select = $(id);
+    const value = select ? String(select.value || "") : "";
+    values[id] = CONFIG_SELECT_VALUES.has(value) ? value : "";
+  }
+  return values;
+}
+
+function applyConfigValues(values) {
+  const source = values && typeof values === "object" ? values : {};
+  for (const [id] of CONFIG_TEXT_FIELDS) {
+    const input = $(id);
+    if (input) input.value = typeof source[id] === "string" ? source[id].slice(0, 200) : "";
+  }
+  for (const [id] of CONFIG_SELECT_FIELDS) {
+    const select = $(id);
+    const value = typeof source[id] === "string" ? source[id] : "";
+    if (select) select.value = CONFIG_SELECT_VALUES.has(value) ? value : "";
+  }
+}
+
+function loadSavedConfigForCurrent() {
+  if (!configState.userId) return;
+  const store = readBotConfigStore();
+  const key = botConfigKey(configState.userId, configState.selectedGuild);
+  const saved = store[key];
+  applyConfigValues(saved && typeof saved === "object" ? saved : {});
+}
+
+function generateConfigCommands() {
+  const values = collectConfigValues();
+  const commands = [];
+  for (const [id, build] of CONFIG_TEXT_FIELDS) {
+    if (values[id]) commands.push(build(values[id]));
+  }
+  for (const [id, command, option] of CONFIG_SELECT_FIELDS) {
+    if (values[id]) commands.push(`/set ${command} ${option}:${values[id]}`);
+  }
+  return commands;
+}
+
+function renderConfigCommands() {
+  const commands = generateConfigCommands();
+  const list = $("config-commands");
+  list.replaceChildren();
+  for (const command of commands) {
+    const item = document.createElement("li");
+    const code = document.createElement("code");
+    code.textContent = command;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn small ghost";
+    button.textContent = "Copiar";
+    button.addEventListener("click", () => {
+      copyToClipboard(command, button, "Copiar");
+    });
+    item.append(code, button);
+    list.append(item);
+  }
+  $("config-empty").classList.toggle("hidden", commands.length > 0);
+  $("config-copy").disabled = commands.length === 0;
+}
+
+function setConfigStatus(message) {
+  const status = $("config-status");
+  if (status) status.textContent = message || "";
+}
+
+async function copyToClipboard(text, button, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copiado!";
+  } catch (_err) {
+    button.textContent = "Copie manualmente";
+  }
+  window.setTimeout(() => {
+    button.textContent = label;
+  }, 1600);
+}
+
+function resetConfigUI() {
+  configState.userId = "";
+  configState.selectedGuild = "";
+  configState.manageableGuilds = [];
+  const select = $("config-guild");
+  if (select) select.replaceChildren();
+  const note = $("config-guild-note");
+  if (note) note.textContent = "";
+  applyConfigValues({});
+  const list = $("config-commands");
+  if (list) list.replaceChildren();
+  $("config-empty").classList.remove("hidden");
+  $("config-copy").disabled = true;
+  setConfigStatus("");
+}
+
+function renderBotConfig(record, manageableGuilds) {
+  if (!record || !record.userId) {
+    resetConfigUI();
+    return;
+  }
+  if (configState.userId !== String(record.userId)) {
+    configState.userId = String(record.userId);
+    configState.selectedGuild = "";
+  }
+  configState.manageableGuilds = Array.isArray(manageableGuilds) ? manageableGuilds : [];
+  const select = $("config-guild");
+  select.replaceChildren();
+  const defaultOption = document.createElement("option");
+  defaultOption.value = "";
+  defaultOption.textContent = configState.manageableGuilds.length
+    ? "— Escolha um servidor —"
+    : "Sem servidor (preferências gerais)";
+  select.append(defaultOption);
+  for (const guild of configState.manageableGuilds) {
+    const option = document.createElement("option");
+    option.value = guild.id;
+    option.textContent = guild.name || `Servidor ${guild.id}`;
+    select.append(option);
+  }
+  if (!configState.manageableGuilds.some((guild) => guild.id === configState.selectedGuild)) {
+    configState.selectedGuild = "";
+  }
+  select.value = configState.selectedGuild;
+  const note = $("config-guild-note");
+  if (configState.manageableGuilds.length) {
     note.textContent =
-      "Este token não pertence ao aplicativo Legere Bot; os dados não foram registrados.";
-  } else if (!scopes.length) {
-    note.textContent = "Não foi possível consultar GET /oauth2/@me; tente atualizar os dados.";
+      `${configState.manageableGuilds.length} servidor(es) em que você pode aplicar configurações ` +
+      "(com Gerenciar Servidor ou Administrador). As preferências salvas ficam neste navegador.";
   } else {
     note.textContent =
-      "Permissões retornadas pelo Discord para este acesso. Elas ficam salvas apenas neste " +
-      "navegador (localStorage) para o painel administrativo.";
+      "Nenhum servidor disponível neste acesso (o escopo guilds não foi concedido ou você não " +
+      'administra nenhum servidor). Você ainda pode gerar comandos para usar no Discord; para listar ' +
+      'seus servidores, use "Entrar com Discord".';
   }
-
-  const botNote = $("profile-bot-note");
-  if (appOk && record && record.scopes.includes("bot")) {
-    if (record.botGuildId) {
-      const serverName = record.botGuildName || `Servidor ${record.botGuildId}`;
-      botNote.textContent = `${BOT_NAME} adicionado ao servidor ${serverName} com as permissões acima.`;
-    } else {
-      botNote.textContent = `${BOT_NAME} adicionado com as permissões acima.`;
-    }
-    botNote.classList.remove("hidden");
-  } else {
-    botNote.classList.add("hidden");
-    botNote.textContent = "";
-  }
-
-  const guildsBox = $("profile-guilds-box");
-  const guilds = record && Array.isArray(record.guilds) ? record.guilds : [];
-  if (guilds.length) {
-    guildsBox.classList.remove("hidden");
-    $("profile-guilds-count").textContent =
-      `${guilds.length} servidor(es) visível(is) pelo escopo guilds:`;
-    const chips = $("profile-guilds");
-    chips.replaceChildren();
-    const shown = guilds.slice(0, 15);
-    for (const guild of shown) {
-      const chip = document.createElement("span");
-      chip.className = "chip";
-      chip.textContent = guild.name || `Servidor ${guild.id}`;
-      chip.title = `ID ${guild.id}`;
-      chips.append(chip);
-    }
-    if (guilds.length > shown.length) {
-      const more = document.createElement("span");
-      more.className = "chip";
-      more.textContent = `+${guilds.length - shown.length} outro(s)`;
-      chips.append(more);
-    }
-  } else {
-    guildsBox.classList.add("hidden");
-    $("profile-guilds").replaceChildren();
-  }
+  loadSavedConfigForCurrent();
+  renderConfigCommands();
+  setConfigStatus("");
 }
 
 /* -------------------------------------- registros locais (painel admin) */
@@ -683,21 +756,32 @@ async function loadProfile() {
   }
 }
 
+function buildProfileDetails(user) {
+  const src = user && typeof user === "object" ? user : {};
+  return {
+    discriminator: typeof src.discriminator === "string" ? src.discriminator : null,
+    email: typeof src.email === "string" && src.email ? src.email : null,
+    verified: typeof src.verified === "boolean" ? src.verified : null,
+    locale: typeof src.locale === "string" ? src.locale : null,
+    mfaEnabled: typeof src.mfa_enabled === "boolean" ? src.mfa_enabled : null,
+    premiumType: typeof src.premium_type === "number" ? src.premium_type : null,
+    banner: typeof src.banner === "string" && src.banner ? src.banner : null,
+    accentColor: typeof src.accent_color === "number" ? src.accent_color : null,
+    publicFlags: typeof src.public_flags === "number" ? src.public_flags : null,
+    flags: typeof src.flags === "number" ? src.flags : null,
+    system: typeof src.system === "boolean" ? src.system : null,
+  };
+}
+
 async function loadAuthorizationDetails(token, user) {
   const headers = { Authorization: `Bearer ${token}` };
   let authInfo = null;
-  let authError = null;
   try {
     const authResponse = await fetch(`${API_BASE}/oauth2/@me`, { headers, cache: "no-store" });
     if (authResponse.ok) authInfo = await authResponse.json();
-    else authError = `HTTP ${authResponse.status}`;
-  } catch (error) {
-    authError = error && error.message ? error.message : String(error);
+  } catch (_err) {
+    authInfo = null;
   }
-
-  $("profile-auth-raw").textContent = authInfo
-    ? JSON.stringify(authInfo, null, 2)
-    : `Não foi possível consultar /oauth2/@me (${authError || "sem resposta"}).`;
 
   let scopes = normalizeScopes(authInfo, storageGet(STORAGE_KEYS.scope));
   const appId = authInfo && authInfo.application && authInfo.application.id
@@ -716,23 +800,29 @@ async function loadAuthorizationDetails(token, user) {
   }
 
   let guilds = [];
+  let manageableGuilds = [];
   if (scopes.includes("guilds")) {
     try {
       const guildResponse = await fetch(`${API_BASE}/users/@me/guilds`, { headers, cache: "no-store" });
       if (guildResponse.ok) {
         const list = await guildResponse.json();
         if (Array.isArray(list)) {
-          guilds = list
-            .filter((guild) => guild && guild.id)
-            .map((guild) => ({
-              id: String(guild.id),
-              name: typeof guild.name === "string" ? guild.name : "",
-              icon: guild.icon || null,
-            }));
+          const valid = list.filter((guild) => guild && guild.id);
+          guilds = valid.map((guild) => ({
+            id: String(guild.id),
+            name: typeof guild.name === "string" ? guild.name : "",
+            icon: guild.icon || null,
+          }));
+          // Só servidores em que o utilizador pode aplicar configurações vão para o configurador.
+          manageableGuilds = valid.filter(canManageGuild).map((guild) => ({
+            id: String(guild.id),
+            name: typeof guild.name === "string" ? guild.name : "",
+          }));
         }
       }
     } catch (_err) {
       guilds = [];
+      manageableGuilds = [];
     }
   }
 
@@ -754,12 +844,20 @@ async function loadAuthorizationDetails(token, user) {
     botGuildId,
     botGuildName: matchedGuild ? matchedGuild.name : null,
     guilds,
+    // Dados detalhados: NÃO aparecem na tela pública; só no painel administrativo.
+    profile: buildProfileDetails(user),
+    rawUser: user && typeof user === "object" ? user : null,
+    rawAuth: authInfo && typeof authInfo === "object" ? authInfo : null,
     source,
     acceptedAt: storageGet(STORAGE_KEYS.obtainedAt) || new Date().toISOString(),
   };
 
-  if (appOk && scopes.length) saveAuthorizationRecord(record);
-  renderPermissions(scopes, record, { appOk });
+  if (appOk && scopes.length) {
+    saveAuthorizationRecord(record);
+    renderBotConfig(record, manageableGuilds);
+  } else {
+    resetConfigUI();
+  }
 }
 
 /* ------------------------------------------------------------------- events */
@@ -800,6 +898,62 @@ function bindEvents() {
     } catch (_err) {
       $("copy-redirect").textContent = "Copie manualmente";
     }
+  });
+
+  for (const [id] of CONFIG_TEXT_FIELDS) {
+    const input = $(id);
+    if (input) {
+      input.addEventListener("input", () => {
+        renderConfigCommands();
+        setConfigStatus("");
+      });
+    }
+  }
+  for (const [id] of CONFIG_SELECT_FIELDS) {
+    const select = $(id);
+    if (select) {
+      select.addEventListener("change", () => {
+        renderConfigCommands();
+        setConfigStatus("");
+      });
+    }
+  }
+  $("config-guild").addEventListener("change", () => {
+    configState.selectedGuild = $("config-guild").value || "";
+    loadSavedConfigForCurrent();
+    renderConfigCommands();
+    setConfigStatus("");
+  });
+  $("config-save").addEventListener("click", () => {
+    if (!configState.userId) return;
+    const guildId = $("config-guild").value || "";
+    const store = readBotConfigStore();
+    store[botConfigKey(configState.userId, guildId)] = collectConfigValues();
+    const saved = writeBotConfigStore(store);
+    setConfigStatus(
+      saved
+        ? "Preferências salvas neste navegador."
+        : "Não foi possível salvar as preferências neste navegador."
+    );
+  });
+  $("config-clear").addEventListener("click", () => {
+    if (configState.userId) {
+      const guildId = $("config-guild").value || "";
+      const store = readBotConfigStore();
+      delete store[botConfigKey(configState.userId, guildId)];
+      writeBotConfigStore(store);
+    }
+    applyConfigValues({});
+    renderConfigCommands();
+    setConfigStatus("Preferências removidas.");
+  });
+  $("config-copy").addEventListener("click", async () => {
+    const commands = generateConfigCommands();
+    if (!commands.length) {
+      setConfigStatus("Altere alguma opção para gerar os comandos.");
+      return;
+    }
+    await copyToClipboard(commands.join("\n"), $("config-copy"), "Copiar todos os comandos");
   });
 
   $("profile-refresh").addEventListener("click", () => {

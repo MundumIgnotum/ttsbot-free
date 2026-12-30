@@ -77,7 +77,7 @@ form { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 
 label { font-size: 13px; color: var(--muted); margin-top: 6px; }
 
-input {
+input, select {
   width: 100%;
   padding: 11px 13px;
   border-radius: 10px;
@@ -85,11 +85,12 @@ input {
   background: var(--bg-soft);
   color: var(--text);
   font-size: 15px;
+  font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-input:focus {
+input:focus, select:focus {
   border-color: var(--blurple);
   box-shadow: 0 0 0 3px rgba(88, 101, 242, 0.25);
 }
@@ -516,3 +517,88 @@ form .btn { margin-top: 16px; }
 @media (max-width: 760px) {
   .admin-columns { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------ configurador do bot (perfil) */
+.config-box { margin-top: 14px; }
+.config-box code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+}
+.config-box label { display: block; }
+.config-box > select { margin-top: 4px; }
+
+.config-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  background: rgba(13, 15, 23, 0.35);
+}
+
+.config-group summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 2px 14px;
+  margin-top: 4px;
+}
+
+.config-grid label { margin-top: 8px; font-size: 12px; }
+.config-grid input, .config-grid select { padding: 9px 11px; font-size: 14px; }
+
+.config-actions { margin-top: 10px; }
+.config-status { min-height: 1.2em; margin: 6px 0 0; font-size: 12.5px; color: var(--green); }
+.config-subtitle {
+  margin: 14px 0 4px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.config-commands {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.config-commands li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #0f1320;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.config-commands code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.config-commands .btn { flex-shrink: 0; }
+
+/* --------------------------------------- detalhes do utilizador (admin) */
+.admin-details { margin: 8px 0 0; }
+.admin-details > summary { font-size: 12.5px; color: #aab4ff; }
+.admin-details .admin-fields {
+  margin: 8px 0 12px;
+  grid-template-columns: minmax(110px, 45%) 1fr;
+}
+.admin-details .admin-fields dt,
+.admin-details .admin-fields dd { padding: 6px 9px; font-size: 12.5px; }
+.admin-details .raw { margin: 8px 0 0; }
+.admin-details .raw pre { max-height: 220px; }
+.guild-chips { max-height: 170px; overflow: auto; }
