@@ -468,6 +468,14 @@ docker compose up -d --build
 
 A imagem instala `ffmpeg` e `espeak-ng`, e o volume `ttsbot-data` persiste o SQLite e o cache em `/app/data`.
 
+### Wispbyte (plano grátis, sem root)
+
+O Wispbyte não tem `ffmpeg` nem `apt` na imagem Python. A pasta [`Wispbyte/`](Wispbyte/README.md) traz o ponto de
+entrada e o `requirements.txt` específicos para lá — com `imageio-ffmpeg` (binário do FFmpeg embutido) e detecção
+automática em `Wispbyte/bot.py` — sem alterar o código normal do bot. No painel, use `PY_FILE=Wispbyte/bot.py`,
+`REQUIREMENTS_FILE=Wispbyte/requirements.txt` e clone o repositório inteiro. Guia completo:
+[`Wispbyte/README.md`](Wispbyte/README.md).
+
 ---
 
 ## Testes
@@ -557,6 +565,7 @@ D:\BOT
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
 ├─ docs/                       # site estático (GitHub Pages): index.html, style.css, app.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
+├─ Wispbyte/                   # implantação no Wispbyte: bot.py (FFmpeg via imageio-ffmpeg), requirements.txt, .env.example, README.md
 ├─ scripts/
 │  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs
 │  └─ build_admin_data.mjs     # gera admin-config.js + admin-data.enc.json (PBKDF2 + AES-256-GCM)
