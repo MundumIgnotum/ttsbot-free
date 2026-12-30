@@ -1,0 +1,15 @@
+services:
+  ttsbot:
+    build: .
+    container_name: ttsbot-free
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      FFMPEG_PATH: /usr/bin/ffmpeg
+    volumes:
+      - ttsbot-data:/app/data
+
+volumes:
+  ttsbot-data:

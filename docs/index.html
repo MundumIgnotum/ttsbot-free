@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src https://discord.com; base-uri 'none'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>TTS Bot Free — Painel OAuth do Discord</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="card">
+    <header class="hero">
+      <div class="logo" aria-hidden="true">TTS</div>
+      <div>
+        <h1>TTS Bot Free</h1>
+        <p class="subtitle">Painel de login e informações do usuário via OAuth2 do Discord</p>
+      </div>
+    </header>
+
+    <p id="global-error" class="alert hidden" role="alert"></p>
+
+    <!-- 1) Portão de login de demonstração -->
+    <section id="view-gate">
+      <h2>Login</h2>
+      <p class="muted">
+        Entre com o usuário e senha de demonstração para liberar o botão de conexão com o Discord.
+      </p>
+      <form id="gate-form" autocomplete="off">
+        <label for="gate-user">Usuário</label>
+        <input id="gate-user" name="user" type="text" required autocapitalize="none" spellcheck="false" placeholder="Usuário">
+        <label for="gate-pass">Senha</label>
+        <input id="gate-pass" name="password" type="password" required placeholder="Senha">
+        <button type="submit" class="btn primary">Entrar</button>
+      </form>
+      <p id="gate-error" class="error hidden" role="alert"></p>
+      <p class="note">
+        <strong>Aviso:</strong> este login é apenas uma demonstração que roda no seu navegador
+        (as credenciais ficam visíveis no código-fonte público). Ele não protege dados sigilosos.
+        A verificação real de identidade é feita pelo OAuth2 do Discord na próxima etapa, e nenhum
+        token do bot ou <em>Client Secret</em> é exposto aqui.
+      </p>
+    </section>
+
+    <!-- 2) Conexão com o Discord -->
+    <section id="view-oauth" class="hidden">
+      <h2>Conectar com o Discord</h2>
+      <p class="muted">
+        Clique no botão abaixo para autorizar o aplicativo e visualizar os dados públicos do seu
+        perfil do Discord (e o e-mail, caso você permita).
+      </p>
+      <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
+
+      <div class="box">
+        <h3>URI de redirecionamento usada por esta página</h3>
+        <code id="redirect-uri" class="mono"></code>
+        <button id="copy-redirect" type="button" class="btn small">Copiar URI</button>
+        <p class="muted small">
+          Para o login funcionar, essa URI precisa estar cadastrada em
+          <strong>Discord Developer Portal → seu aplicativo → OAuth2 → Redirects</strong>.
+          Se você acessa o site por <code>https://SEU_USUARIO.github.io/SEU_REPO/</code>, cadastre
+          exatamente essa URL (com a barra no final).
+        </p>
+      </div>
+      <button id="gate-back" type="button" class="btn ghost small">Voltar ao login</button>
+    </section>
+
+    <!-- 3) Perfil -->
+    <section id="view-profile" class="hidden">
+      <div class="profile-head">
+        <img id="profile-avatar" class="avatar" alt="Avatar do usuário" width="96" height="96">
+        <div>
+          <h2 id="profile-display" class="profile-name"></h2>
+          <p id="profile-handle" class="muted"></p>
+          <span id="profile-badge" class="badge hidden"></span>
+        </div>
+      </div>
+
+      <dl id="profile-fields" class="fields"></dl>
+
+      <details class="raw">
+        <summary>Resposta completa da API (<code>GET /users/@me</code>)</summary>
+        <pre id="profile-raw" class="mono"></pre>
+      </details>
+
+      <div class="actions">
+        <button id="profile-refresh" type="button" class="btn primary">Atualizar dados</button>
+        <button id="profile-switch" type="button" class="btn ghost">Trocar de conta</button>
+        <button id="profile-logout" type="button" class="btn danger">Sair</button>
+      </div>
+      <p id="profile-error" class="error hidden" role="alert"></p>
+    </section>
+
+    <footer class="footer">
+      <span>Projeto gratuito e de código aberto • <a href="https://github.com/Discord-TTS/Bot" rel="noopener noreferrer" target="_blank">inspirado no Discord-TTS/Bot</a></span>
+    </footer>
+  </main>
+  <script src="app.js" defer></script>
+</body>
+</html>
