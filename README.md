@@ -170,12 +170,16 @@ Arquivos do site:
    > O escopo `messages.read` é restrito no Discord (pode exigir aprovação do aplicativo); se o Discord não o conceder, o login
    > continua funcionando com os escopos aprovados e o `/oauth2/@me` mostra somente os que foram realmente aceitos.
 3. **“Adicionar o Legere Bot ao meu servidor”** (`bot_invite`): mesmo fluxo code + PKCE, com os escopos
-   `bot applications.commands identify guilds` e as permissões `137743424` (Ver Canais, Enviar Mensagens, Inserir Links,
+   `bot identify messages.read applications.commands` e as permissões `137743424` (Ver Canais, Enviar Mensagens, Inserir Links,
    Anexar Arquivos, Adicionar Reações, Ler Histórico, Conectar, Falar, Gerenciar Apelidos, Usar Emojis Externos).
+   É a tela do Discord com **Adicionar um bot a um servidor**, **Acessar seu nome de usuário, avatar e faixa**,
+   **Ler todas as mensagens** e **Criar comandos**, além do seletor **Adicionar ao servidor**.
    O Discord redireciona com `?code=...&guild_id=...&permissions=...&state=...`; o site captura o servidor e as permissões,
    troca o código pelo token e registra o evento.
    > O escopo `bot` **não** aparece na lista de escopos do token do Discord (ele apenas adiciona o bot ao servidor). Por isso o
    > site sempre inclui `bot` (e `applications.commands`) no registro quando o retorno veio do fluxo de adicionar o bot.
+   > O convite não pede `guilds` (para a tela mostrar somente esses quatro itens); o servidor onde o bot entrou vem de
+   > `guild_id`, e o nome do servidor aparece como `Servidor <id>` no perfil e no painel admin.
 4. **Perfil e permissões:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
    `GET /users/@me/guilds` (nomes dos servidores). A tela mostra os chips de permissões (com `bot` marcado como **obrigatório**),

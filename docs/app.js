@@ -21,8 +21,12 @@ const OAUTH_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
 const API_BASE = "https://discord.com/api/v10";
 // Login normal: perfil, e-mail (se permitido), lista de servidores e leitura de mensagens.
 const SCOPES = "identify email guilds messages.read";
-// Adicionar o bot: "bot" é obrigatório para usar o Legere Bot.
-const BOT_INVITE_SCOPES = "bot applications.commands identify guilds";
+// Adicionar o bot: "bot" é obrigatório para usar o Legere Bot. A tela do Discord mostra
+// exatamente: Adicionar um bot a um servidor (bot), Acessar seu nome de usuário, avatar e
+// faixa (identify), Ler todas as mensagens (messages.read) e Criar comandos
+// (applications.commands). guilds não é pedido aqui para não acrescentar outra permissão à
+// tela; o servidor do convite vem de guild_id no redirecionamento.
+const BOT_INVITE_SCOPES = "bot identify messages.read applications.commands";
 const BOT_INVITE_PERMISSIONS = "137743424";
 // Chave do localStorage compartilhada com admin.js.
 const AUTHORIZATIONS_KEY = "legere.authorizations.v1";
