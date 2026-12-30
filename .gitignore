@@ -15,6 +15,10 @@ venv/
 
 # Dados de execucao (banco SQLite, cache de audio, temporarios)
 data/
+# Excecao: catalogo embutido de vozes Edge (fallback offline do bot)
+!ttsbot/data/
+ttsbot/data/*
+!ttsbot/data/edge_voices.json
 *.db
 *.db-journal
 *.db-wal
