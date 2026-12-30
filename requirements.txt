@@ -1,4 +1,8 @@
 discord.py[voice]>=2.5.0
+# discord.py 2.7.1 ainda nao chama prepare_transition/execute_transition do
+# davey 0.2.x; o bot entra na call e o FFmpeg termina com codigo 0, mas o audio
+# chega mudo (chave DAVE errada). Fixar a linha 0.1.x ate o discord.py corrigir.
+davey>=0.1.7,<0.2
 edge-tts>=7.0.0
 gTTS>=2.5.4
 aiosqlite>=0.20.0

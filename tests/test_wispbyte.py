@@ -49,6 +49,23 @@ def test_wispbyte_requirements_cover_root_requirements_and_bundle_ffmpeg():
     assert all(not req.lower().startswith("ffmpeg") for req in wisp_reqs)
 
 
+@pytest.mark.parametrize("relative_path", ["requirements.txt", "Wispbyte/requirements.txt"])
+def test_requirements_pin_davey_0_1_for_discordpy_2_7_voice(relative_path):
+    # discord.py 2.7.1 nao chama prepare_transition/execute_transition do davey
+    # 0.2.x; o resultado e entrar na call e tocar mudo, sem erro no FFmpeg.
+    # Os dois arquivos precisam fixar a linha 0.1.x (com wheel cp311).
+    lines = [
+        raw.strip()
+        for raw in (ROOT / relative_path).read_text(encoding="utf-8").splitlines()
+        if raw.strip() and not raw.strip().startswith("#")
+    ]
+    davey_reqs = [line for line in lines if line.lower().startswith("davey")]
+
+    assert len(davey_reqs) == 1, f"fixe o davey em {relative_path}"
+    assert ">=0.1.7" in davey_reqs[0]
+    assert "<0.2" in davey_reqs[0]
+
+
 def test_resolve_ffmpeg_prefers_system_binary_when_present(wispbyte_entry, monkeypatch):
     monkeypatch.setenv("FFMPEG_PATH", "")
     calls: list[str] = []

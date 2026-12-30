@@ -112,6 +112,7 @@ Se aparecer `PrivilegedIntentsRequired`, ative **Message Content Intent** em
 | `Missing Main File` / `No such file` | `PY_FILE` ou `REQUIREMENTS_FILE` com prefixo errado. | Use exatamente `Wispbyte/bot.py` e `Wispbyte/requirements.txt`. |
 | `No module named 'discord'` / `'imageio_ffmpeg'` | O requirements do Wispbyte não foi instalado. | Confirme `REQUIREMENTS_FILE=Wispbyte/requirements.txt` e reinicie com o comando padrão do Wispbyte. |
 | Bot inicia mas fica mudo / `could not start ffmpeg` | `FFMPEG_PATH` aponta para um caminho inválido ou o `imageio-ffmpeg` não instalou. | Deixe `FFMPEG_PATH` vazio e confira no console a linha `[wispbyte] FFmpeg: ...`. Não instale o pacote pip chamado `ffmpeg` (ele não traz o binário). |
+| Entra na call, o FFmpeg termina com código 0, mas ninguém ouve | `davey 0.2.x` é incompatível com o `discord.py 2.7.1` (transição de chaves DAVE). | Já fixado em `Wispbyte/requirements.txt` (`davey>=0.1.7,<0.2`). Faça Pull e reinicie; o pip troca para `davey 0.1.7`. |
 | `No space left on device` | Disco de 1 GB cheio (dependências + FFmpeg + cache). | Reduza `CACHE_MAX_MB` (ex.: `32`), limpe `Wispbyte/data/cache` e reinstale. |
 | `PrivilegedIntentsRequired` | Message Content Intent desativada no Developer Portal. | Ative a intent em **Bot → Privileged Gateway Intents** e reinicie. |
 | `espeak` indisponível | Esperado no Wispbyte. | Use `edge` ou `gtts` nas configurações de voz. |
