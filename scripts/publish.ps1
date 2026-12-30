@@ -8,13 +8,15 @@ variavel de ambiente GITHUB_TOKEN, ou -UseStoredCredential para reaproveitar a c
 salva no Windows pelo GitHub Desktop / Git Credential Manager). O token NUNCA e salvo em
 arquivo nem gravado no git config.
 
-O site em /docs e publicado pelo workflow .github/workflows/pages.yml (GitHub Pages com
-build_type=workflow). O script tambem configura o Pages via API quando o token permite.
+O site em /docs e publicado pelo GitHub Pages configurado com origem no branch main, pasta
+/docs (que contem .nojekyll). Com o GitHub Actions disponivel, o Pages usa o build interno;
+se o Actions estiver desabilitado (por exemplo, runners presos em fila), o .nojekyll faz o
+Pages publicar os arquivos estaticos diretamente. O script configura essa origem via API.
 
 Escopos necessarios:
-  - Classic PAT: "repo" e "workflow".
-  - Fine-grained PAT: Contents (read/write), Administration (read/write), Pages (read/write)
-    e Actions/Workflows (read/write) no repositorio (ou na conta, se for criar um novo).
+  - Classic PAT: "repo" (e "workflow" se quiser enviar .github/workflows).
+  - Fine-grained PAT: Contents (read/write), Administration (read/write) e Pages (read/write)
+    no repositorio (ou na conta, se for criar um novo).
 
 Exemplos:
   .\scripts\publish.ps1
@@ -185,26 +187,26 @@ if (-not $SkipPages) {
         "X-GitHub-Api-Version" = "2022-11-28"
         "User-Agent"           = "ttsbot-free-publish-script"
     }
-    # O site e publicado pelo workflow .github/workflows/pages.yml; aqui so garantimos
-    # que o Pages esta usando build_type=workflow (GitHub Actions).
-    $pagesPayload = @{ build_type = "workflow" } | ConvertTo-Json -Depth 4
+    # Pages com origem no branch main / pasta docs. O docs/.nojekyll permite o deploy
+    # estatico direto quando o GitHub Actions esta desabilitado/indisponivel.
+    $pagesPayload = @{ source = @{ branch = "main"; path = "/docs" } } | ConvertTo-Json -Depth 4
     try {
         Invoke-RestMethod -Uri "https://api.github.com/repos/$login/$RepoName/pages" -Headers $headHeaders -Method Post -Body $pagesPayload -ContentType "application/json; charset=utf-8" | Out-Null
-        Write-Host "[ok] GitHub Pages ativado com build_type=workflow" -ForegroundColor Green
+        Write-Host "[ok] GitHub Pages ativado em main:/docs" -ForegroundColor Green
     } catch {
         $detail = Get-ErrorBody $_
         $statusCode = $null
         if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
-        if ($detail -match "already exists" -or $statusCode -eq 409) {
+        if ($detail -match "already exists" -or $statusCode -eq 409 -or $statusCode -eq 422) {
             try {
                 Invoke-RestMethod -Uri "https://api.github.com/repos/$login/$RepoName/pages" -Headers $headHeaders -Method Put -Body $pagesPayload -ContentType "application/json; charset=utf-8" | Out-Null
-                Write-Host "[ok] GitHub Pages configurado para build_type=workflow (GitHub Actions)" -ForegroundColor Green
+                Write-Host "[ok] GitHub Pages configurado em main:/docs" -ForegroundColor Green
             } catch {
                 Write-Host "[aviso] Nao foi possivel atualizar o Pages pela API: $(Get-ErrorBody $_)" -ForegroundColor Yellow
             }
         } else {
             Write-Host "[aviso] Nao foi possivel ativar o Pages pela API (PAT sem permissao de Pages?)." -ForegroundColor Yellow
-            Write-Host "        Ative manualmente: Settings > Pages > Build and deployment > Source: GitHub Actions." -ForegroundColor Yellow
+            Write-Host "        Ative manualmente: Settings > Pages > Deploy from a branch > main > /docs > Save." -ForegroundColor Yellow
         }
     }
 

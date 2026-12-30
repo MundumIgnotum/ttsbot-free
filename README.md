@@ -134,7 +134,7 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 
 ## Site de OAuth2 no GitHub Pages
 
-O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`) e é 100% estático. Ele é publicado no GitHub Pages pelo workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) em **<https://mundumignotum.github.io/ttsbot-free/>**.
+O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`, `.nojekyll`) e é 100% estático. Ele é publicado no GitHub Pages (origem branch `main`, pasta `/docs`) em **<https://mundumignotum.github.io/ttsbot-free/>**.
 
 ### Como funciona
 
@@ -159,11 +159,13 @@ Sem a URI exata cadastrada, o Discord mostra o erro `Invalid OAuth2 redirect_uri
 
 ### Publicando o site (GitHub Pages)
 
-O Pages deste repositório usa **GitHub Actions** (`build_type=workflow`, origem **GitHub Actions**), e não o build legado por branch. O workflow `.github/workflows/pages.yml` roda automaticamente em pushes para `main` que alterem `docs/**` ou o próprio workflow, e também pode ser disparado à mão (`workflow_dispatch`).
+O Pages deste repositório está configurado com origem no branch `main`, pasta `/docs`. O arquivo `docs/.nojekyll` evita o processamento Jekyll e permite que o Pages publique os arquivos estáticos **diretamente**, sem depender do GitHub Actions, quando o Actions está desabilitado ou indisponível.
+
+> **Observação sobre o GitHub Actions neste repositório:** no momento da publicação, os runners hospedados do GitHub ficaram presos em fila (degradação do Actions e fila presa também em outro repositório da mesma conta). Por isso o Actions foi temporariamente desativado em **Settings → Actions → General** para o Pages publicar direto via `.nojekyll`. Os testes foram rodados localmente (`219 passed, 4 skipped`) e o workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) continua no repositório para quando o Actions for reativado.
 
 1. Envie o repositório para o GitHub (veja [Publicando no GitHub](#publicando-no-github)).
-2. No repositório: **Settings → Pages → Build and deployment → Source: GitHub Actions** (o script `scripts/publish.ps1` já tenta configurar isso pela API).
-3. Aguarde o workflow **pages** em **Actions** concluir; o site fica em `https://mundumignotum.github.io/ttsbot-free/`.
+2. No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / pasta `/docs` → Save** (o script `scripts/publish.ps1` já tenta configurar isso pela API).
+3. O site fica em `https://mundumignotum.github.io/ttsbot-free/`; qualquer push para `main` que altere `docs/` republica o site.
 4. Volte em **OAuth2 → Redirects** e adicione exatamente essa URL (com a barra no final).
 5. Abra o site, faça o login de demonstração (`Utilizauser` / `PassFuckingHard123`) e clique em **Entrar com Discord**.
 
@@ -328,7 +330,7 @@ A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, for
 
 O projeto já está publicado em **<https://github.com/MundumIgnotum/ttsbot-free>** (branch `main`), com o site em **<https://mundumignotum.github.io/ttsbot-free/>**. O `.env`, o `.venv` e `data/` ficam de fora pelo `.gitignore`; apenas `.env.example` (modelo sem segredos) é versionado.
 
-Para publicar ou atualizar, use `scripts/publish.ps1`. Ele aceita um **Personal Access Token (PAT)** digitado de forma segura (classic com escopos `repo` + `workflow`, ou fine-grained com Contents/Administration/Pages/Actions e Workflows), a variável `GITHUB_TOKEN`, ou `-UseStoredCredential` para reaproveitar a credencial do GitHub já salva no Windows (GitHub Desktop / Git Credential Manager), sem nunca imprimir nem gravar o token:
+Para publicar ou atualizar, use `scripts/publish.ps1`. Ele aceita um **Personal Access Token (PAT)** digitado de forma segura (classic com escopos `repo` + `workflow`, ou fine-grained com Contents/Administration/Pages/Workflows), a variável `GITHUB_TOKEN`, ou `-UseStoredCredential` para reaproveitar a credencial do GitHub já salva no Windows (GitHub Desktop / Git Credential Manager), sem nunca imprimir nem gravar o token:
 
 ```powershell
 cd D:\BOT
@@ -348,10 +350,10 @@ O script:
 2. autentica em `GET /user`;
 3. cria o repositório público (padrão `ttsbot-free`) se ainda não existir, ou reaproveita o existente;
 4. configura o remote `origin` e envia a branch `main` usando o token apenas no cabeçalho temporário do push;
-5. configura o GitHub Pages com `build_type=workflow` via API (o deploy é feito por `.github/workflows/pages.yml` em pushes que alteram `docs/**`);
+5. configura o GitHub Pages com origem no branch `main`, pasta `/docs`, via API (o `docs/.nojekyll` faz o deploy estático direto quando o Actions está desabilitado e evita Jekyll; com o Actions disponível, o Pages usa o build interno);
 6. define a homepage do repositório e mostra as URLs do repositório e do site.
 
-Se o PAT não tiver permissão de Pages, ative manualmente em **Settings → Pages → Build and deployment → Source: GitHub Actions** e rode o workflow **pages** em **Actions**.
+Se o PAT não tiver permissão de Pages, ative manualmente em **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / pasta `/docs` → Save**. Se o site ficar preso em "building" por causa de runners do Actions em fila, desative o Actions em **Settings → Actions → General** e faça um novo push (ou aguarde o incidente do GitHub normalizar).
 
 Para publicar manualmente: crie um repositório público vazio no GitHub e rode
 
@@ -360,7 +362,7 @@ git remote add origin https://github.com/<USUARIO>/<REPO>.git
 git push -u origin main
 ```
 
-Depois ative o Pages em **Settings → Pages → Build and deployment → Source: GitHub Actions** — o workflow `.github/workflows/pages.yml` incluído no repositório cuida do deploy da pasta `docs/`.
+Depois ative o Pages em **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / pasta `/docs` → Save`. O arquivo `docs/.nojekyll` já está incluído no repositório.
 
 ---
 
@@ -395,11 +397,9 @@ D:\BOT
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
 ├─ docs/                       # site estático OAuth2 (GitHub Pages): index.html, style.css, app.js, .nojekyll
-├─ scripts/publish.ps1         # publica no GitHub + configura Pages (workflow)
+├─ scripts/publish.ps1         # publica no GitHub + configura Pages em main:/docs
 ├─ tests/                      # suíte pytest
-└─ .github/workflows/
-   ├─ tests.yml                # CI (pytest)
-   └─ pages.yml                # deploy do site docs/ no GitHub Pages
+└─ .github/workflows/tests.yml # CI (pytest; requer GitHub Actions habilitado)
 ```
 
 ---
