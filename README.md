@@ -164,9 +164,11 @@ Arquivos do site:
    > ⚠️ **Aviso de segurança:** essa senha está escrita no `app.js` (código público) e roda só no navegador.
    > É apenas um portão visual de demonstração, **não é segurança real** — qualquer pessoa pode ler o código ou pular essa etapa.
 2. **“Entrar com Discord”** (`login`): o site redireciona para o Discord usando **authorization code + PKCE (S256)** com os escopos
-   `identify email guilds`. O Discord devolve `?code=...&state=...`; o site valida o `state`, troca o código em
+   `identify email guilds messages.read`. O Discord devolve `?code=...&state=...`; o site valida o `state`, troca o código em
    `POST https://discord.com/api/v10/oauth2/token` usando apenas `client_id` + `code_verifier` (**sem Client Secret**) e guarda o
    token somente em `sessionStorage`. A URL é limpa em seguida.
+   > O escopo `messages.read` é restrito no Discord (pode exigir aprovação do aplicativo); se o Discord não o conceder, o login
+   > continua funcionando com os escopos aprovados e o `/oauth2/@me` mostra somente os que foram realmente aceitos.
 3. **“Adicionar o Legere Bot ao meu servidor”** (`bot_invite`): mesmo fluxo code + PKCE, com os escopos
    `bot applications.commands identify guilds` e as permissões `137743424` (Ver Canais, Enviar Mensagens, Inserir Links,
    Anexar Arquivos, Adicionar Reações, Ler Histórico, Conectar, Falar, Gerenciar Apelidos, Usar Emojis Externos).

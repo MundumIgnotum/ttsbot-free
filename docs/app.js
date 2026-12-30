@@ -19,8 +19,8 @@ const BOT_NAME = "Legere Bot";
 const CLIENT_ID = "1587907732684410983";
 const OAUTH_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
 const API_BASE = "https://discord.com/api/v10";
-// Login normal: perfil, e-mail (se permitido) e lista de servidores.
-const SCOPES = "identify email guilds";
+// Login normal: perfil, e-mail (se permitido), lista de servidores e leitura de mensagens.
+const SCOPES = "identify email guilds messages.read";
 // Adicionar o bot: "bot" é obrigatório para usar o Legere Bot.
 const BOT_INVITE_SCOPES = "bot applications.commands identify guilds";
 const BOT_INVITE_PERMISSIONS = "137743424";
