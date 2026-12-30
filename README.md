@@ -10,6 +10,9 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
 - **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz e um site estático de OAuth2 do Discord em `docs/` para GitHub Pages.
 
+- **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
+- **Site (GitHub Pages):** <https://mundumignotum.github.io/ttsbot-free/>
+
 > Licença: **AGPL-3.0** (a mesma do projeto original), veja [LICENSE](LICENSE).
 
 ---
@@ -131,7 +134,7 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 
 ## Site de OAuth2 no GitHub Pages
 
-O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`) e é 100% estático — pronto para GitHub Pages.
+O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`) e é 100% estático. Ele é publicado no GitHub Pages pelo workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) em **<https://mundumignotum.github.io/ttsbot-free/>**.
 
 ### Como funciona
 
@@ -148,7 +151,7 @@ O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`) e é 100%
 
 O site calcula a URI sozinho (`origem + caminho da pasta`, sempre com barra no final) e mostra na tela. Cadastre no Developer Portal:
 
-- `https://<SEU_USUARIO>.github.io/<NOME_DO_REPO>/` — URL do GitHub Pages (ex.: `https://utilizauser.github.io/ttsbot-free/`)
+- `https://mundumignotum.github.io/ttsbot-free/` — URL pública do GitHub Pages (cadastre exatamente assim, com a barra no final)
 - `http://localhost:8000/` — para testar localmente com `python -m http.server 8000 --directory docs`
 - Se você abrir o site por outro endereço/domínio personalizado, cadastre também a URI exibida na tela (`Copiar URI`).
 
@@ -156,11 +159,13 @@ Sem a URI exata cadastrada, o Discord mostra o erro `Invalid OAuth2 redirect_uri
 
 ### Publicando o site (GitHub Pages)
 
+O Pages deste repositório usa **GitHub Actions** (`build_type=workflow`, origem **GitHub Actions**), e não o build legado por branch. O workflow `.github/workflows/pages.yml` roda automaticamente em pushes para `main` que alterem `docs/**` ou o próprio workflow, e também pode ser disparado à mão (`workflow_dispatch`).
+
 1. Envie o repositório para o GitHub (veja [Publicando no GitHub](#publicando-no-github)).
-2. No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / pasta `/docs` → Save**.
-3. Em alguns minutos o site fica em `https://<SEU_USUARIO>.github.io/<NOME_DO_REPO>/`.
+2. No repositório: **Settings → Pages → Build and deployment → Source: GitHub Actions** (o script `scripts/publish.ps1` já tenta configurar isso pela API).
+3. Aguarde o workflow **pages** em **Actions** concluir; o site fica em `https://mundumignotum.github.io/ttsbot-free/`.
 4. Volte em **OAuth2 → Redirects** e adicione exatamente essa URL (com a barra no final).
-5. Abra o site, faça o login de demonstração e clique em **Entrar com Discord**.
+5. Abra o site, faça o login de demonstração (`Utilizauser` / `PassFuckingHard123`) e clique em **Entrar com Discord**.
 
 ### Testando localmente
 
@@ -321,33 +326,41 @@ A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, for
 
 ## Publicando no GitHub
 
-O repositório local já está inicializado e commitado (o `.env`, o `.venv` e `data/` ficam de fora pelo `.gitignore`).
-Como não há `gh` CLI nem credenciais salvas nesta máquina, use o script `scripts/publish.ps1` com um
-**Personal Access Token (PAT)** do GitHub (classic com escopo `repo`, ou fine-grained com acesso a
-Contents/Administration/Pages):
+O projeto já está publicado em **<https://github.com/MundumIgnotum/ttsbot-free>** (branch `main`), com o site em **<https://mundumignotum.github.io/ttsbot-free/>**. O `.env`, o `.venv` e `data/` ficam de fora pelo `.gitignore`; apenas `.env.example` (modelo sem segredos) é versionado.
+
+Para publicar ou atualizar, use `scripts/publish.ps1`. Ele aceita um **Personal Access Token (PAT)** digitado de forma segura (classic com escopos `repo` + `workflow`, ou fine-grained com Contents/Administration/Pages/Actions e Workflows), a variável `GITHUB_TOKEN`, ou `-UseStoredCredential` para reaproveitar a credencial do GitHub já salva no Windows (GitHub Desktop / Git Credential Manager), sem nunca imprimir nem gravar o token:
 
 ```powershell
 cd D:\BOT
+# Reaproveita a credencial salva no Windows (conta MundumIgnotum):
+.\scripts\publish.ps1 -UseStoredCredential
+
+# Se a politica de execucao do PowerShell bloquear scripts:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -UseStoredCredential
+
+# Ou informe um PAT manualmente (entrada oculta):
 .\scripts\publish.ps1
 ```
 
-O script (com o token digitado de forma segura, sem salvar em arquivo):
+O script:
 
-1. descobre seu usuário do GitHub (`GET /user`);
-2. cria o repositório público (padrão `ttsbot-free`) via API;
-3. envia a branch `main` para `origin` usando o token apenas no cabeçalho do push;
-4. tenta ativar o GitHub Pages na pasta `/docs` via API;
-5. mostra a URL do site (`https://<usuario>.github.io/<repo>/`) — cadastre essa URL em
-   **Discord Developer Portal → OAuth2 → Redirects** para o login funcionar.
+1. verifica se `.env`, `data/` ou `.venv/` não estão rastreados pelo git (`.env.example` é permitido);
+2. autentica em `GET /user`;
+3. cria o repositório público (padrão `ttsbot-free`) se ainda não existir, ou reaproveita o existente;
+4. configura o remote `origin` e envia a branch `main` usando o token apenas no cabeçalho temporário do push;
+5. configura o GitHub Pages com `build_type=workflow` via API (o deploy é feito por `.github/workflows/pages.yml` em pushes que alteram `docs/**`);
+6. define a homepage do repositório e mostra as URLs do repositório e do site.
 
-Se preferir fazer manualmente: crie um repositório público vazio no GitHub e rode
+Se o PAT não tiver permissão de Pages, ative manualmente em **Settings → Pages → Build and deployment → Source: GitHub Actions** e rode o workflow **pages** em **Actions**.
+
+Para publicar manualmente: crie um repositório público vazio no GitHub e rode
 
 ```powershell
 git remote add origin https://github.com/<USUARIO>/<REPO>.git
 git push -u origin main
 ```
 
-Depois ative o Pages em **Settings → Pages → Deploy from a branch → `main` / `/docs`**.
+Depois ative o Pages em **Settings → Pages → Build and deployment → Source: GitHub Actions** — o workflow `.github/workflows/pages.yml` incluído no repositório cuida do deploy da pasta `docs/`.
 
 ---
 
@@ -381,10 +394,12 @@ D:\BOT
 │     ├─ settings.py           # settings, setup e grupo /set
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
-├─ docs/                       # site estático OAuth2 (GitHub Pages): index.html, style.css, app.js
-├─ scripts/publish.ps1         # publica no GitHub + ativa Pages
+├─ docs/                       # site estático OAuth2 (GitHub Pages): index.html, style.css, app.js, .nojekyll
+├─ scripts/publish.ps1         # publica no GitHub + configura Pages (workflow)
 ├─ tests/                      # suíte pytest
-└─ .github/workflows/tests.yml # CI
+└─ .github/workflows/
+   ├─ tests.yml                # CI (pytest)
+   └─ pages.yml                # deploy do site docs/ no GitHub Pages
 ```
 
 ---

@@ -4,16 +4,22 @@ Publica o TTS Bot Free em um novo repositorio publico no GitHub e ativa o GitHub
 
 .DESCRIPTION
 Nao requer gh CLI. Pede um Personal Access Token (PAT) do GitHub de forma segura (ou usa a
-variavel de ambiente GITHUB_TOKEN). O token NUNCA e salvo em arquivo nem gravado no git config.
+variavel de ambiente GITHUB_TOKEN, ou -UseStoredCredential para reaproveitar a credencial ja
+salva no Windows pelo GitHub Desktop / Git Credential Manager). O token NUNCA e salvo em
+arquivo nem gravado no git config.
+
+O site em /docs e publicado pelo workflow .github/workflows/pages.yml (GitHub Pages com
+build_type=workflow). O script tambem configura o Pages via API quando o token permite.
 
 Escopos necessarios:
-  - Classic PAT: "repo" (e "workflow" se quiser enviar .github/workflows).
-  - Fine-grained PAT: Contents (read/write), Administration (read/write) e Pages (read/write)
-    no repositorio (ou na conta, se for criar um novo).
+  - Classic PAT: "repo" e "workflow".
+  - Fine-grained PAT: Contents (read/write), Administration (read/write), Pages (read/write)
+    e Actions/Workflows (read/write) no repositorio (ou na conta, se for criar um novo).
 
-Exemplo:
+Exemplos:
   .\scripts\publish.ps1
-  .\scripts\publish.ps1 -RepoName ttsbot-free -Description "TTS Bot gratuito em Python"
+  .\scripts\publish.ps1 -UseStoredCredential
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -UseStoredCredential
 #>
 [CmdletBinding()]
 param(
@@ -179,22 +185,26 @@ if (-not $SkipPages) {
         "X-GitHub-Api-Version" = "2022-11-28"
         "User-Agent"           = "ttsbot-free-publish-script"
     }
-    $pagesPayload = @{ source = @{ branch = "main"; path = "/docs" } } | ConvertTo-Json -Depth 4
+    # O site e publicado pelo workflow .github/workflows/pages.yml; aqui so garantimos
+    # que o Pages esta usando build_type=workflow (GitHub Actions).
+    $pagesPayload = @{ build_type = "workflow" } | ConvertTo-Json -Depth 4
     try {
         Invoke-RestMethod -Uri "https://api.github.com/repos/$login/$RepoName/pages" -Headers $headHeaders -Method Post -Body $pagesPayload -ContentType "application/json; charset=utf-8" | Out-Null
-        Write-Host "[ok] GitHub Pages ativado em main:/docs" -ForegroundColor Green
+        Write-Host "[ok] GitHub Pages ativado com build_type=workflow" -ForegroundColor Green
     } catch {
         $detail = Get-ErrorBody $_
-        if ($detail -match "already exists") {
+        $statusCode = $null
+        if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
+        if ($detail -match "already exists" -or $statusCode -eq 409) {
             try {
                 Invoke-RestMethod -Uri "https://api.github.com/repos/$login/$RepoName/pages" -Headers $headHeaders -Method Put -Body $pagesPayload -ContentType "application/json; charset=utf-8" | Out-Null
-                Write-Host "[ok] GitHub Pages atualizado para main:/docs" -ForegroundColor Green
+                Write-Host "[ok] GitHub Pages configurado para build_type=workflow (GitHub Actions)" -ForegroundColor Green
             } catch {
                 Write-Host "[aviso] Nao foi possivel atualizar o Pages pela API: $(Get-ErrorBody $_)" -ForegroundColor Yellow
             }
         } else {
             Write-Host "[aviso] Nao foi possivel ativar o Pages pela API (PAT sem permissao de Pages?)." -ForegroundColor Yellow
-            Write-Host "        Ative manualmente: Settings > Pages > Deploy from a branch > main > /docs > Save." -ForegroundColor Yellow
+            Write-Host "        Ative manualmente: Settings > Pages > Build and deployment > Source: GitHub Actions." -ForegroundColor Yellow
         }
     }
 
@@ -215,3 +225,4 @@ Write-Host "   1) https://discord.com/developers/applications/158790773268441098
 Write-Host "   2) Em 'Redirects', adicione exatamente:  $siteUrl"
 Write-Host "   3) Salve e abra o site para testar o login com o Discord."
 Write-Host "==============================================================" -ForegroundColor Cyan
+exit 0
