@@ -143,7 +143,7 @@ async def send_help(ctx: commands.Context[Any], command: str | None = None) -> N
     """Send the help embed (root, group or single command), like ``/help [command]``."""
     bot: "TTSBot" = ctx.bot
     user = bot.user
-    bot_name = user.name if user is not None else "TTS Bot"
+    bot_name = user.name if user is not None else "Legere Bot"
     mode = "root"
     target: commands.Command[Any, Any, Any] | None = None
     target_group: commands.Group[Any, Any, Any] | None = None

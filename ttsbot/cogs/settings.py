@@ -88,7 +88,7 @@ class Settings(commands.Cog):
     ) -> None:
         bot = ctx.bot
         guild = ctx.guild
-        bot_name = bot.user.name if bot.user is not None else "TTS Bot"
+        bot_name = bot.user.name if bot.user is not None else "Legere Bot"
 
         if channel is None:
             bot_member = guild.me
@@ -135,7 +135,7 @@ class Settings(commands.Cog):
         embed = discord.Embed(
             title=f"{bot_name} has been setup!",
             description=(
-                f"TTS Bot will now accept commands and read from <#{channel_id}>.\n"
+                f"Legere Bot will now accept commands and read from <#{channel_id}>.\n"
                 "Just do `/join` and start talking!"
             ),
         )
@@ -307,7 +307,7 @@ class Settings(commands.Cog):
 
     @commands.hybrid_command(
         name="voices",
-        description="Lists all the voices that TTS bot accepts for the current mode",
+        description="Lists all the voices that Legere Bot accepts for the current mode",
         aliases=["langs", "languages"],
         extras={"category": "Settings"},
     )
@@ -342,7 +342,7 @@ class Settings(commands.Cog):
         else:
             current_voice = catalog.default_voice(resolved_mode)
 
-        bot_name = bot.user.name if bot.user is not None else "TTS Bot"
+        bot_name = bot.user.name if bot.user is not None else "Legere Bot"
 
         if resolved_mode == "edge":
             pages = catalog.edge_pages()
@@ -401,14 +401,14 @@ class Settings(commands.Cog):
 
     @commands.hybrid_command(
         name="translation_languages",
-        description="Lists all the languages that TTS Bot accepts for translation",
+        description="Lists all the languages that Legere Bot accepts for translation",
         aliases=["trans_langs"],
         extras={"category": "Settings"},
     )
     @commands.bot_has_permissions(send_messages=True, embed_links=True)
     async def translation_languages(self, ctx: commands.Context[Any]) -> None:
         bot = ctx.bot
-        bot_name = bot.user.name if bot.user is not None else "TTS Bot"
+        bot_name = bot.user.name if bot.user is not None else "Legere Bot"
         codes = ", ".join(f"`{code}`" for code in bot.catalog.translation_langs.keys())
         embed = discord.Embed(
             title=f"{bot_name} Translation Languages",
@@ -610,7 +610,7 @@ class Settings(commands.Cog):
     ) -> None:
         bot = ctx.bot
         guild = ctx.guild
-        bot_name = bot.user.name if bot.user is not None else "TTS Bot"
+        bot_name = bot.user.name if bot.user is not None else "Legere Bot"
 
         if required_role is not None and required_role.id == guild.id:
             required_role = None

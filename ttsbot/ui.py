@@ -29,18 +29,23 @@ def neutral_colour(ctx: commands.Context[Any]) -> discord.Colour:
     return discord.Colour(FREE_NEUTRAL_COLOUR)
 
 
+def _brand_name(bot: Any) -> str:
+    config = getattr(bot, "config", None)
+    return getattr(config, "bot_name", None) or "Legere Bot"
+
+
 def footer_text(bot: Any) -> str:
     invite = getattr(bot.config, "support_server_invite", None)
     if invite:
         return f"Support server: {invite}"
-    return "TTS Bot Free • every feature is free"
+    return f"{_brand_name(bot)} • every feature is free"
 
 
 def support_footer(bot: Any) -> str:
     invite = getattr(bot.config, "support_server_invite", None)
     if invite:
         return f"Support Server: {invite}"
-    return "TTS Bot Free • every feature is free"
+    return f"{_brand_name(bot)} • every feature is free"
 
 
 def random_footer(bot: Any) -> str:

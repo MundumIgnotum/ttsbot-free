@@ -1,4 +1,4 @@
-"""Entry point for TTS Bot Free.
+"""Entry point for Legere Bot.
 
 Usage:
     python bot.py

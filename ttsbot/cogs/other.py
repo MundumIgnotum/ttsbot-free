@@ -193,13 +193,13 @@ class Other(commands.Cog):
 
     @commands.hybrid_command(
         name="uptime",
-        description="Shows how long TTS Bot has been online",
+        description="Shows how long Legere Bot has been online",
         extras={"category": "Extra Commands"},
     )
     @commands.bot_has_permissions(send_messages=True)
     async def uptime(self, ctx: commands.Context[Any]) -> None:
         bot = ctx.bot
-        mention = bot.user.mention if bot.user is not None else "TTS Bot"
+        mention = bot.user.mention if bot.user is not None else "Legere Bot"
         await ctx.send(
             f"{mention} has been up since: <t:{int(bot.start_time)}:R>"
         )
@@ -234,7 +234,7 @@ class Other(commands.Cog):
         sep1, sep2 = OPTION_SEPERATORS[0], OPTION_SEPERATORS[1]
 
         bot_user = bot.user
-        embed_title = bot_user.name if bot_user is not None else "TTS Bot"
+        embed_title = bot_user.name if bot_user is not None else "Legere Bot"
         elapsed_ms = (time.perf_counter() - start) * 1000
 
         embed = discord.Embed(
@@ -306,7 +306,7 @@ class Other(commands.Cog):
 
     @commands.hybrid_command(
         name="invite",
-        description="Sends the instructions to invite TTS Bot and join the support server!",
+        description="Sends the instructions to invite Legere Bot and join the support server!",
         extras={"category": "Extra Commands"},
     )
     @commands.bot_has_permissions(send_messages=True)

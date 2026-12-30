@@ -192,7 +192,7 @@ class Main(commands.Cog):
         bot_user = ctx.bot.user
         embed = discord.Embed(
             title="Joined your voice channel!",
-            description="Just type normally and TTS Bot will say your messages!",
+            description="Just type normally and Legere Bot will say your messages!",
         )
         if bot_user is not None:
             embed.set_thumbnail(url=bot_user.display_avatar.url)
@@ -230,7 +230,7 @@ class Main(commands.Cog):
 
     @commands.hybrid_command(
         name="leave",
-        description="Leaves voice channel TTS Bot is in!",
+        description="Leaves voice channel Legere Bot is in!",
         extras={"category": "Main Commands"},
     )
     @commands.guild_only()

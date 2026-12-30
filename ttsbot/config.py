@@ -49,6 +49,7 @@ def _parse_int_set(value: str | None) -> frozenset[int]:
 @dataclass(frozen=True)
 class Config:
     token: str
+    bot_name: str = "Legere Bot"
     prefix: str = "-"
     owner_ids: frozenset[int] = frozenset()
     dev_guild_id: int | None = None
@@ -94,6 +95,7 @@ class Config:
 
         return cls(
             token=os.getenv("DISCORD_TOKEN", "").strip(),
+            bot_name=os.getenv("BOT_NAME", "").strip() or "Legere Bot",
             prefix=os.getenv("PREFIX", "-").strip() or "-",
             owner_ids=_parse_int_set(os.getenv("OWNER_IDS")),
             dev_guild_id=_parse_optional_int(os.getenv("DEV_GUILD_ID")),

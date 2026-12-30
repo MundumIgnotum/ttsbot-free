@@ -1,0 +1,908 @@
+/* Legere Bot — área administrativa criptografada (100% estático, GitHub Pages).
+ *
+ * Como a proteção funciona:
+ *  - O usuário e a senha administrativos NUNCA ficam em texto claro neste código.
+ *    A partir de "usuario\0senha" o navegador deriva 64 bytes com PBKDF2-HMAC-SHA256
+ *    (sal aleatório em admin-config.js): 32 bytes viram verificador e 32 bytes viram
+ *    a chave AES-256-GCM que descriptografa admin-data.enc.json.
+ *  - Sem a senha correta, o conteúdo do blob criptografado é ilegível.
+ *  - O blob e o verificador são públicos (GitHub Pages); por isso use uma senha
+ *    administrativa forte e exclusiva. Isto protege contra visitantes casuais, mas
+ *    não substitui um servidor de autenticação.
+ *  - Só são aceitos registros do aplicativo Legere Bot (APP_CLIENT_ID); dados de
+ *    outros aplicativos são ignorados.
+ *  - Além do blob, o painel combina os registros locais deste navegador
+ *    (localStorage "legere.authorizations.v1"), gravados pelo app.js quando um
+ *    utilizador entra com o Discord ou adiciona o bot pelo site.
+ */
+(function () {
+  "use strict";
+
+  const APP_CLIENT_ID = "1587907732684410983";
+  const APP_NAME = "Legere Bot";
+  const LOCAL_RECORDS_KEY = "legere.authorizations.v1";
+  const AAD_PREFIX = "legere-admin-v1:";
+
+  // Ordem das abas; "bot" é sempre a primeira porque é obrigatório para usar o bot.
+  const ADMIN_SCOPE_ORDER = [
+    "bot",
+    "applications.commands",
+    "identify",
+    "email",
+    "connections",
+    "guilds",
+    "guilds.join",
+    "guilds.members.read",
+    "gdm.join",
+    "rpc",
+    "rpc.notifications.read",
+    "rpc.voice.read",
+    "rpc.voice.write",
+    "rpc.video.read",
+    "rpc.video.write",
+    "rpc.screenshare.read",
+    "rpc.screenshare.write",
+    "rpc.activities.write",
+    "webhook.incoming",
+    "messages.read",
+    "applications.builds.read",
+    "applications.store.update",
+    "applications.entitlements",
+    "role_connections.write",
+    "openid",
+    "applications.commands.permissions.update",
+  ];
+
+  const SCOPE_INFO = {
+    bot: "Adiciona o Legere Bot ao servidor. É obrigatório para usar o bot — não existe bot sem esta permissão.",
+    "applications.commands": "Permite que o Legere Bot registre e use comandos de barra (/) no servidor.",
+    identify: "Acesso ao nome de usuário, avatar e dados básicos do perfil.",
+    email: "Acesso ao endereço de e-mail da conta do Discord.",
+    connections: "Acesso às contas externas conectadas (Steam, YouTube, GitHub, etc.).",
+    guilds: "Acesso à lista de servidores em que o utilizador está.",
+    "guilds.join": "Permite adicionar o utilizador a um servidor.",
+    "guilds.members.read": "Acesso aos dados de membro do utilizador nos servidores.",
+    "gdm.join": "Permite entrar em mensagens diretas de grupo.",
+    rpc: "Acesso ao Rich Presence via RPC local.",
+    "rpc.notifications.read": "Leitura de notificações via RPC.",
+    "rpc.voice.read": "Leitura do estado de voz via RPC.",
+    "rpc.voice.write": "Controle do estado de voz via RPC.",
+    "rpc.video.read": "Leitura do estado de vídeo via RPC.",
+    "rpc.video.write": "Controle do estado de vídeo via RPC.",
+    "rpc.screenshare.read": "Leitura do compartilhamento de tela via RPC.",
+    "rpc.screenshare.write": "Controle do compartilhamento de tela via RPC.",
+    "rpc.activities.write": "Controle de atividades via RPC.",
+    "webhook.incoming": "Criação de webhook de entrada.",
+    "messages.read": "Leitura de mensagens (escopo restrito).",
+    "applications.builds.read": "Leitura de builds de aplicativos.",
+    "applications.store.update": "Atualização de anúncios da loja de aplicativos.",
+    "applications.entitlements": "Leitura de benefícios (entitlements) da aplicação.",
+    "role_connections.write": "Conexão de cargos (Linked Roles).",
+    openid: "OpenID Connect.",
+    "applications.commands.permissions.update": "Atualização de permissões dos comandos de barra.",
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    unlocked: false,
+    blobRecords: [],
+    localRecords: [],
+    combined: [],
+    blobCount: 0,
+    localCount: 0,
+    blobMissing: false,
+    skipped: 0,
+    activeScope: "bot",
+    busy: false,
+  };
+
+  /* ------------------------------------------------------------- utilidades */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function b64ToBytes(value) {
+    const binary = window.atob(String(value));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function timingSafeEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i += 1) diff |= a[i] ^ b[i];
+    return diff === 0;
+  }
+
+  function toIdString(value) {
+    if (typeof value === "string") return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(Math.trunc(value));
+    return "";
+  }
+
+  function scopeInfo(scope) {
+    return {
+      label: scope,
+      description: SCOPE_INFO[scope] || "Permissão OAuth2 concedida pelo utilizador.",
+    };
+  }
+
+  function orderedScopes(scopes, includeBot) {
+    const set = new Set(Array.from(scopes || []));
+    if (includeBot) set.add("bot");
+    const known = ADMIN_SCOPE_ORDER.filter((scope) => set.has(scope));
+    const extra = Array.from(set)
+      .filter((scope) => !ADMIN_SCOPE_ORDER.includes(scope))
+      .sort();
+    return known.concat(extra);
+  }
+
+  function formatDate(value) {
+    if (!value) return "data não informada";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "data inválida";
+    try {
+      return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(date);
+    } catch (_err) {
+      return date.toISOString();
+    }
+  }
+
+  function userAvatarUrl(user) {
+    if (user.avatar) {
+      const extension = String(user.avatar).startsWith("a_") ? "gif" : "png";
+      return `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.${extension}?size=80`;
+    }
+    let index = 0;
+    try {
+      index = Number((BigInt(String(user.id)) >> 22n) % 6n);
+    } catch (_err) {
+      index = 0;
+    }
+    return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
+  }
+
+  function serverIconUrl(server) {
+    if (!server.icon) return null;
+    const extension = String(server.icon).startsWith("a_") ? "gif" : "png";
+    return `https://cdn.discordapp.com/icons/${server.id}/${server.icon}.${extension}?size=80`;
+  }
+
+  /* -------------------------------------------------- criptografia (WebCrypto) */
+  function cryptoAvailable() {
+    return Boolean(window.crypto && window.crypto.subtle && window.TextEncoder);
+  }
+
+  async function deriveCredential(username, password, config) {
+    const encoder = new TextEncoder();
+    const salt = b64ToBytes(config.salt);
+    const material = await window.crypto.subtle.importKey(
+      "raw",
+      encoder.encode(`${username}\u0000${password}`),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const bits = new Uint8Array(
+      await window.crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt,
+          iterations: Number(config.iterations),
+          hash: "SHA-256",
+        },
+        material,
+        512
+      )
+    );
+    return {
+      aesKeyBytes: bits.slice(0, 32),
+      verifier: bits.slice(32, 64),
+    };
+  }
+
+  async function decryptAdminBlob(aesKeyBytes, config) {
+    const dataUrl = new URL(config.dataUrl || "admin-data.enc.json", window.location.href).toString();
+    let response;
+    try {
+      response = await fetch(dataUrl, { cache: "no-store" });
+    } catch (_err) {
+      throw new Error("Não foi possível baixar os dados criptografados (verifique sua conexão).");
+    }
+    if (response.status === 404) return { payload: null, missing: true };
+    if (!response.ok) {
+      throw new Error(`Falha ao baixar os dados criptografados (HTTP ${response.status}).`);
+    }
+
+    let blob;
+    try {
+      blob = await response.json();
+    } catch (_err) {
+      throw new Error("O arquivo de dados criptografados não é um JSON válido.");
+    }
+    if (
+      !blob ||
+      blob.version !== 1 ||
+      blob.alg !== "AES-256-GCM" ||
+      blob.kdf !== "PBKDF2-SHA256"
+    ) {
+      throw new Error("Formato de dados criptografados não reconhecido.");
+    }
+    if (Number(blob.iterations) !== Number(config.iterations)) {
+      throw new Error("Parâmetros de criptografia inconsistentes (iterações).");
+    }
+    if (blob.salt && blob.salt !== config.salt) {
+      throw new Error("Parâmetros de criptografia inconsistentes (salt).");
+    }
+
+    const key = await window.crypto.subtle.importKey(
+      "raw",
+      aesKeyBytes,
+      { name: "AES-GCM" },
+      false,
+      ["decrypt"]
+    );
+    const additionalData = new TextEncoder().encode(`${AAD_PREFIX}${blob.iterations}`);
+
+    let plain;
+    try {
+      plain = await window.crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: b64ToBytes(blob.iv),
+          additionalData,
+          tagLength: 128,
+        },
+        key,
+        b64ToBytes(blob.data)
+      );
+    } catch (_err) {
+      throw new Error(
+        "Não foi possível descriptografar os dados administrativos " +
+          "(arquivo corrompido ou credenciais alteradas)."
+      );
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(new TextDecoder().decode(plain));
+    } catch (_err) {
+      throw new Error("Os dados descriptografados estão em formato inválido.");
+    }
+    return { payload, missing: false };
+  }
+
+  /* --------------------------------------------- registros e normalização */
+  function normalizeRecord(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.appId && String(raw.appId) !== APP_CLIENT_ID) return null;
+
+    const userId = toIdString(raw.userId);
+    if (!/^\d{1,25}$/.test(userId)) return null;
+
+    const scopes = new Set();
+    if (Array.isArray(raw.scopes)) {
+      for (const scope of raw.scopes) {
+        if (typeof scope === "string" && /^[a-z0-9._]+$/.test(scope)) scopes.add(scope);
+      }
+    }
+
+    const botGuildId = toIdString(raw.botGuildId) || null;
+    const source = raw.source === "bot_invite" ? "bot_invite" : "login";
+    // O bot é obrigatório em qualquer registro vindo do fluxo de adicionar o bot.
+    if (botGuildId || source === "bot_invite") scopes.add("bot");
+
+    const guilds = [];
+    if (Array.isArray(raw.guilds)) {
+      for (const guild of raw.guilds) {
+        if (!guild || typeof guild !== "object") continue;
+        const id = toIdString(guild.id);
+        if (!/^\d{1,25}$/.test(id)) continue;
+        guilds.push({
+          id,
+          name: typeof guild.name === "string" && guild.name ? guild.name : null,
+          icon: typeof guild.icon === "string" && guild.icon ? guild.icon : null,
+        });
+      }
+    }
+
+    const parsedDate = typeof raw.acceptedAt === "string" ? Date.parse(raw.acceptedAt) : NaN;
+    const acceptedAt = Number.isNaN(parsedDate) ? "" : new Date(parsedDate).toISOString();
+    const username = typeof raw.username === "string" ? raw.username : "";
+    const displayName =
+      typeof raw.displayName === "string" && raw.displayName ? raw.displayName : username;
+
+    return {
+      appId: APP_CLIENT_ID,
+      userId,
+      username,
+      displayName,
+      avatar: typeof raw.avatar === "string" && raw.avatar ? raw.avatar : null,
+      scopes: Array.from(scopes),
+      botGuildId,
+      botGuildName:
+        typeof raw.botGuildName === "string" && raw.botGuildName ? raw.botGuildName : null,
+      guilds,
+      source,
+      acceptedAt,
+    };
+  }
+
+  function recordKey(record) {
+    return [record.userId, record.source, record.botGuildId || "", record.acceptedAt].join("|");
+  }
+
+  function prepareRecords(rawList) {
+    const records = [];
+    let skipped = 0;
+    if (Array.isArray(rawList)) {
+      for (const raw of rawList) {
+        const normalized = normalizeRecord(raw);
+        if (normalized) records.push(normalized);
+        else skipped += 1;
+      }
+    }
+    return { records, skipped };
+  }
+
+  function dedupeRecords(records) {
+    const map = new Map();
+    for (const record of records) map.set(recordKey(record), record);
+    return Array.from(map.values());
+  }
+
+  function readLocalRecordsRaw() {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_RECORDS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && Array.isArray(parsed.records)) return parsed.records;
+      return [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  /* ------------------------------------------------------------- agregação */
+  function aggregateRecords(records) {
+    const sorted = (Array.isArray(records) ? records : [])
+      .map(normalizeRecord)
+      .filter(Boolean)
+      .sort((a, b) => (a.acceptedAt || "").localeCompare(b.acceptedAt || ""));
+
+    const users = new Map();
+    const servers = new Map();
+
+    for (const record of sorted) {
+      const guildForBot = record.botGuildId
+        ? record.guilds.find((guild) => guild.id === record.botGuildId)
+        : null;
+      const botGuildName =
+        record.botGuildName || (guildForBot && guildForBot.name) || null;
+
+      let user = users.get(record.userId);
+      if (!user) {
+        user = {
+          id: record.userId,
+          username: record.username,
+          displayName: record.displayName,
+          avatar: record.avatar,
+          scopes: new Set(),
+          hasBot: false,
+          botServers: new Map(),
+          guildsCount: 0,
+          updatedAt: "",
+        };
+        users.set(record.userId, user);
+      }
+
+      // Registros ordenados do mais antigo para o mais recente: o mais novo define os dados do perfil.
+      if (record.username) user.username = record.username;
+      if (record.displayName) user.displayName = record.displayName;
+      user.avatar = record.avatar;
+      user.updatedAt = record.acceptedAt || user.updatedAt;
+      for (const scope of record.scopes) user.scopes.add(scope);
+      if (record.guilds.length) user.guildsCount = Math.max(user.guildsCount, record.guilds.length);
+      if (record.scopes.includes("bot")) user.hasBot = true;
+
+      if (record.botGuildId) {
+        user.hasBot = true;
+        user.scopes.add("bot");
+        const previousName = user.botServers.get(record.botGuildId);
+        user.botServers.set(record.botGuildId, botGuildName || previousName || null);
+
+        let server = servers.get(record.botGuildId);
+        if (!server) {
+          server = {
+            id: record.botGuildId,
+            name: botGuildName,
+            icon: guildForBot ? guildForBot.icon : null,
+            scopes: new Set(["bot"]),
+            users: new Set(),
+            updatedAt: "",
+          };
+          servers.set(record.botGuildId, server);
+        }
+        if (botGuildName) server.name = botGuildName;
+        if (guildForBot && guildForBot.icon) server.icon = guildForBot.icon;
+        server.users.add(record.userId);
+        for (const scope of record.scopes) server.scopes.add(scope);
+        server.scopes.add("bot"); // obrigatório
+        server.updatedAt = record.acceptedAt || server.updatedAt;
+      }
+    }
+
+    // A permissão "bot" é obrigatória para quem adicionou o bot a algum servidor.
+    for (const user of users.values()) {
+      if (user.botServers.size > 0) {
+        user.hasBot = true;
+        user.scopes.add("bot");
+      }
+    }
+
+    const present = new Set(["bot"]); // a aba "bot" sempre existe (permissão obrigatória)
+    for (const user of users.values()) {
+      if (user.hasBot) present.add("bot");
+      for (const scope of user.scopes) present.add(scope);
+    }
+    for (const server of servers.values()) {
+      for (const scope of server.scopes) present.add(scope);
+    }
+
+    const tabs = ADMIN_SCOPE_ORDER.filter((scope) => present.has(scope));
+    for (const scope of Array.from(present).sort()) {
+      if (!ADMIN_SCOPE_ORDER.includes(scope)) tabs.push(scope);
+    }
+
+    return {
+      users: Array.from(users.values()),
+      servers: Array.from(servers.values()),
+      tabs,
+    };
+  }
+
+  function userMatchesScope(user, scope) {
+    return scope === "bot" ? user.hasBot : user.scopes.has(scope);
+  }
+
+  function serverMatchesScope(server, scope) {
+    return scope === "bot" ? true : server.scopes.has(scope);
+  }
+
+  /* ------------------------------------------------------------- renderização */
+  function scopeChip(scope, mandatory) {
+    const chip = el(
+      "span",
+      mandatory ? "chip scope-chip mandatory" : "chip scope-chip",
+      mandatory ? `${scope} (obrigatório)` : scope
+    );
+    chip.title = scopeInfo(scope).description;
+    return chip;
+  }
+
+  function fallbackAvatar(name) {
+    const node = el(
+      "div",
+      "entity-avatar fallback",
+      (name || "?").trim().charAt(0).toUpperCase() || "?"
+    );
+    node.setAttribute("aria-hidden", "true");
+    return node;
+  }
+
+  function avatarImage(src, name) {
+    const img = document.createElement("img");
+    img.className = "entity-avatar";
+    img.width = 44;
+    img.height = 44;
+    img.alt = "";
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    img.src = src;
+    img.addEventListener(
+      "error",
+      () => {
+        img.replaceWith(fallbackAvatar(name));
+      },
+      { once: true }
+    );
+    return img;
+  }
+
+  function renderTabs(model) {
+    const container = $("admin-tabs");
+    container.replaceChildren();
+    if (!model.tabs.includes(state.activeScope)) state.activeScope = "bot";
+
+    for (const scope of model.tabs) {
+      const info = scopeInfo(scope);
+      const userCount = model.users.filter((user) => userMatchesScope(user, scope)).length;
+      const serverCount = model.servers.filter((server) => serverMatchesScope(server, scope)).length;
+
+      const tab = el("button", "tab");
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.dataset.scope = scope;
+      tab.setAttribute("aria-selected", scope === state.activeScope ? "true" : "false");
+      tab.classList.toggle("active", scope === state.activeScope);
+      tab.title = `${info.description} — ${userCount} utilizador(es), ${serverCount} servidor(es)`;
+
+      tab.append(el("span", "tab-scope", scope));
+      if (scope === "bot") tab.append(el("span", "tab-tag", "obrigatório"));
+      tab.append(el("span", "tab-count", `${userCount}U · ${serverCount}S`));
+
+      tab.addEventListener("click", () => {
+        state.activeScope = scope;
+        renderTabs(model);
+        renderPanel(model);
+      });
+      container.append(tab);
+    }
+  }
+
+  function userCard(user) {
+    const card = el("article", "entity");
+
+    const head = el("div", "entity-head");
+    head.append(avatarImage(userAvatarUrl(user), user.displayName || user.username || "?"));
+    const names = el("div", "entity-names");
+    names.append(el("strong", null, user.displayName || user.username || "Utilizador"));
+    names.append(el("span", "muted small", `@${user.username || "?"} • ID ${user.id}`));
+    head.append(names);
+    card.append(head);
+
+    const chips = el("div", "chips");
+    for (const scope of orderedScopes(user.scopes, user.hasBot)) {
+      chips.append(scopeChip(scope, scope === "bot"));
+    }
+    card.append(chips);
+
+    if (user.hasBot) {
+      const serverNames = Array.from(user.botServers.entries()).map(
+        ([id, name]) => name || `Servidor ${id}`
+      );
+      if (serverNames.length) {
+        card.append(el("p", "entity-meta", `Bot adicionado em: ${serverNames.join(", ")}`));
+      } else {
+        card.append(el("p", "entity-meta", "Permissão bot concedida; servidor não informado."));
+      }
+    } else if (user.guildsCount) {
+      card.append(el("p", "entity-meta", `Servidores visíveis via guilds: ${user.guildsCount}`));
+    }
+
+    card.append(el("p", "entity-date", `Autorizado em ${formatDate(user.updatedAt)}`));
+    return card;
+  }
+
+  function serverCard(server, userMap) {
+    const card = el("article", "entity");
+    const name = server.name || `Servidor ${server.id}`;
+
+    const head = el("div", "entity-head");
+    const iconUrl = serverIconUrl(server);
+    if (iconUrl) head.append(avatarImage(iconUrl, name));
+    else head.append(fallbackAvatar(name));
+    const names = el("div", "entity-names");
+    names.append(el("strong", null, name));
+    names.append(el("span", "muted small", `ID ${server.id}`));
+    head.append(names);
+    card.append(head);
+
+    const chips = el("div", "chips");
+    for (const scope of orderedScopes(server.scopes, true)) {
+      chips.append(scopeChip(scope, scope === "bot"));
+    }
+    card.append(chips);
+
+    const userLabels = Array.from(server.users).map((userId) => {
+      const user = userMap.get(userId);
+      if (!user) return `ID ${userId}`;
+      return `@${user.username || user.displayName || userId}`;
+    });
+    card.append(el("p", "entity-meta", `Adicionado por: ${userLabels.join(", ")}`));
+    card.append(el("p", "entity-date", `Registrado em ${formatDate(server.updatedAt)}`));
+    return card;
+  }
+
+  function renderColumn(title, count, nodes, emptyText) {
+    const column = el("section", "admin-col");
+    const heading = el("h4", "col-title");
+    heading.append(el("span", null, title));
+    heading.append(el("span", "col-count", String(count)));
+    column.append(heading);
+    if (nodes.length) {
+      for (const node of nodes) column.append(node);
+    } else {
+      column.append(el("p", "empty", emptyText));
+    }
+    return column;
+  }
+
+  function renderPanel(model) {
+    const scope = state.activeScope;
+    const info = scopeInfo(scope);
+    const panel = $("admin-panel");
+    panel.replaceChildren();
+
+    const head = el("div", "scope-head");
+    head.append(el("h3", "scope-title", scope === "bot" ? "bot (obrigatório)" : scope));
+    head.append(el("p", "muted small", info.description));
+    panel.append(head);
+
+    if (!model.users.length && !model.servers.length) {
+      panel.append(
+        el(
+          "p",
+          "note",
+          "Nenhuma autorização registrada ainda. Entre com o Discord ou adicione o Legere Bot pelo " +
+            "site neste navegador e abra o painel novamente; para levar os registros locais ao blob " +
+            "criptografado público, baixe o JSON local e rode scripts/build_admin_data.mjs."
+        )
+      );
+    }
+
+    const userMap = new Map(model.users.map((user) => [user.id, user]));
+    const byName = (a, b) =>
+      String(a.displayName || a.username || a.id).localeCompare(
+        String(b.displayName || b.username || b.id),
+        "pt-BR"
+      );
+    const users = model.users.filter((user) => userMatchesScope(user, scope)).sort(byName);
+    const servers = model.servers
+      .filter((server) => serverMatchesScope(server, scope))
+      .sort((a, b) =>
+        String(a.name || a.id).localeCompare(String(b.name || b.id), "pt-BR")
+      );
+
+    const columns = el("div", "admin-columns");
+    columns.append(
+      renderColumn(
+        "Utilizadores",
+        users.length,
+        users.map(userCard),
+        scope === "bot"
+          ? "Nenhum utilizador adicionou o Legere Bot ainda."
+          : `Nenhum utilizador concedeu a permissão ${scope}.`
+      )
+    );
+    columns.append(
+      renderColumn(
+        "Servidores",
+        servers.length,
+        servers.map((server) => serverCard(server, userMap)),
+        scope === "bot"
+          ? "Nenhum servidor com o Legere Bot registrado ainda."
+          : `Nenhum servidor registrado com a permissão ${scope}.`
+      )
+    );
+    panel.append(columns);
+  }
+
+  function renderDashboard() {
+    const model = aggregateRecords(state.combined);
+
+    $("admin-summary").textContent =
+      `${model.users.length} utilizador(es) • ${model.servers.length} servidor(es) • ` +
+      `${model.tabs.length} aba(s) de permissão • aplicativo ${APP_NAME} (${APP_CLIENT_ID})`;
+
+    const source = [];
+    if (state.blobMissing) source.push("blob criptografado ausente");
+    else source.push(`blob criptografado: ${state.blobCount} registro(s)`);
+    source.push(`local deste navegador: ${state.localCount} registro(s)`);
+    if (state.skipped) source.push(`${state.skipped} registro(s) ignorado(s) de outro aplicativo/inválido(s)`);
+    $("admin-source").textContent = `Fonte: ${source.join(" • ")}`;
+
+    renderTabs(model);
+    renderPanel(model);
+  }
+
+  /* --------------------------------------------------------------- estado/dados */
+  function refreshRecordState() {
+    const blob = dedupeRecords(state.blobRecords);
+    const local = dedupeRecords(state.localRecords);
+    state.blobCount = blob.length;
+    state.localCount = local.length;
+    state.combined = dedupeRecords(blob.concat(local));
+  }
+
+  function lockState() {
+    state.unlocked = false;
+    state.blobRecords = [];
+    state.localRecords = [];
+    state.combined = [];
+    state.blobCount = 0;
+    state.localCount = 0;
+    state.blobMissing = false;
+    state.skipped = 0;
+    state.activeScope = "bot";
+    const panel = $("admin-panel");
+    if (panel) panel.replaceChildren();
+    const tabs = $("admin-tabs");
+    if (tabs) tabs.replaceChildren();
+    const pass = $("admin-pass");
+    if (pass) pass.value = "";
+  }
+
+  /* ------------------------------------------------------------------- login */
+  function showAdminError(message) {
+    const box = $("admin-error");
+    box.textContent = message || "";
+    box.classList.toggle("hidden", !message);
+  }
+
+  function setAdminBusy(busy) {
+    state.busy = busy;
+    const button = $("admin-submit");
+    button.disabled = busy;
+    button.textContent = busy ? "Verificando..." : "Desbloquear painel";
+  }
+
+  async function handleAdminLogin(event) {
+    event.preventDefault();
+    if (state.busy) return;
+
+    const config = window.LEGERE_ADMIN_CONFIG;
+    if (!config) {
+      showAdminError("Configuração administrativa ausente (admin-config.js não carregou).");
+      return;
+    }
+    if (!cryptoAvailable()) {
+      showAdminError(
+        "Este navegador não disponibilizou Web Crypto. Abra o site por HTTPS (GitHub Pages) " +
+          "ou em localhost, em um navegador moderno."
+      );
+      return;
+    }
+
+    const username = $("admin-user").value.trim();
+    const password = $("admin-pass").value;
+    $("admin-pass").value = "";
+    if (!username || !password) {
+      showAdminError("Informe o usuário e a senha administrativos.");
+      return;
+    }
+
+    showAdminError("");
+    setAdminBusy(true);
+    try {
+      const credential = await deriveCredential(username, password, config);
+      const expectedVerifier = b64ToBytes(config.verifier);
+      if (!timingSafeEqual(credential.verifier, expectedVerifier)) {
+        showAdminError("Usuário ou senha administrativos inválidos.");
+        return;
+      }
+
+      const { payload, missing } = await decryptAdminBlob(credential.aesKeyBytes, config);
+      let blobRaw = [];
+      if (payload) {
+        if (!payload.application || String(payload.application.id) !== APP_CLIENT_ID) {
+          throw new Error("Os dados criptografados não pertencem ao aplicativo Legere Bot.");
+        }
+        blobRaw = Array.isArray(payload.records) ? payload.records : [];
+      }
+
+      const blobPrepared = prepareRecords(blobRaw);
+      const localPrepared = prepareRecords(readLocalRecordsRaw());
+
+      state.blobRecords = blobPrepared.records;
+      state.localRecords = localPrepared.records;
+      state.blobMissing = missing;
+      state.skipped = blobPrepared.skipped + localPrepared.skipped;
+      state.unlocked = true;
+      state.activeScope = "bot";
+      refreshRecordState();
+
+      window.showView("adminPanel");
+      $("admin-panel-error").classList.add("hidden");
+      $("admin-panel-error").textContent = "";
+      renderDashboard();
+    } catch (error) {
+      lockState();
+      showAdminError(error && error.message ? error.message : String(error));
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  /* ------------------------------------------------------------------- ações */
+  function openAdminLogin(message) {
+    lockState();
+    window.showView("adminLogin");
+    showAdminError(message || "");
+    $("admin-user").value = "";
+    $("admin-pass").value = "";
+    if (window.location.hash !== "#admin") {
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}#admin`
+        );
+      } catch (_err) {
+        /* ignora */
+      }
+    }
+    window.setTimeout(() => $("admin-user").focus(), 0);
+  }
+
+  function leaveAdmin() {
+    lockState();
+    if (window.location.hash === "#admin") {
+      try {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      } catch (_err) {
+        /* ignora */
+      }
+    }
+    if (typeof window.route === "function") window.route();
+    else window.showView("gate");
+  }
+
+  function exportLocalRecords() {
+    const prepared = prepareRecords(readLocalRecordsRaw());
+    const exported = {
+      version: 1,
+      application: { id: APP_CLIENT_ID, name: APP_NAME },
+      exportedAt: new Date().toISOString(),
+      records: prepared.records,
+    };
+    const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "legere-admin-local.json";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function clearLocalRecords() {
+    const confirmed = window.confirm(
+      "Apagar todos os registros de autorizações salvos NESTE navegador? " +
+        "O blob criptografado público não é afetado."
+    );
+    if (!confirmed) return;
+    try {
+      window.localStorage.removeItem(LOCAL_RECORDS_KEY);
+    } catch (_err) {
+      /* ignora */
+    }
+    state.localRecords = [];
+    refreshRecordState();
+    renderDashboard();
+  }
+
+  function initAdmin() {
+    $("open-admin").addEventListener("click", (event) => {
+      event.preventDefault();
+      openAdminLogin();
+    });
+    $("admin-form").addEventListener("submit", handleAdminLogin);
+    $("admin-back").addEventListener("click", leaveAdmin);
+    $("admin-exit").addEventListener("click", leaveAdmin);
+    $("admin-export").addEventListener("click", exportLocalRecords);
+    $("admin-clear-local").addEventListener("click", clearLocalRecords);
+
+    window.addEventListener("hashchange", () => {
+      if (window.location.hash !== "#admin") return;
+      const loginHidden = $("view-admin-login").classList.contains("hidden");
+      const panelHidden = $("view-admin-panel").classList.contains("hidden");
+      if (loginHidden && panelHidden) openAdminLogin();
+    });
+
+    if (window.location.hash === "#admin") openAdminLogin();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAdmin);
+  } else {
+    initAdmin();
+  }
+})();

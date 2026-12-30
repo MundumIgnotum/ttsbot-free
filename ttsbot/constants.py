@@ -31,5 +31,5 @@ BAN_MESSAGE = (
     "You may have:\n"
     "- Committed a hate crime against the developers of the bot.\n"
     "- Exploited an issue in the bot to bring it down or receive premium without paying.\n"
-    "- Broken the TTS Bot terms of service."
+    "- Broken the Legere Bot terms of service."
 )

@@ -133,7 +133,7 @@ async def process_tts_message(bot: "TTSBot", message: discord.Message) -> bool:
     bot_vc_id = _bot_voice_channel_id(guild, player)
 
     if message.author.bot:
-        # Bots/webhooks are ignored by default, or whenever TTS Bot isn't in a VC.
+        # Bots/webhooks are ignored by default, or whenever Legere Bot isn't in a VC.
         if settings.bot_ignore or bot_vc_id is None:
             return False
     else:

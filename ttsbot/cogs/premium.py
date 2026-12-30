@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 PREMIUM_INFO_MESSAGE = (
-    "TTS Bot is completely free in this version! Every feature that used to be premium, "
+    "Legere Bot is completely free in this version! Every feature that used to be premium, "
     "including every voice mode (`/set mode`), all Edge Neural voices (`/set voice`), "
     "TTS translation (`/set translation`) and the extra server limits, is unlocked for "
     "everyone. No Patreon subscription is needed!"
@@ -22,7 +22,7 @@ class Premium(commands.Cog):
 
     @commands.hybrid_group(
         name="premium",
-        description="Shows how you can help support TTS Bot's development and hosting!",
+        description="Shows how you can help support Legere Bot's development and hosting!",
         aliases=["purchase", "donate"],
         case_insensitive=True,
         invoke_without_command=True,
@@ -34,7 +34,7 @@ class Premium(commands.Cog):
 
     @premium.command(
         name="info",
-        description="Shows how you can help support TTS Bot's development and hosting!",
+        description="Shows how you can help support Legere Bot's development and hosting!",
         extras={"category": "Premium"},
     )
     @commands.bot_has_permissions(send_messages=True)
@@ -43,19 +43,19 @@ class Premium(commands.Cog):
 
     @premium.command(
         name="list",
-        description="Lists all servers you activated for TTS Bot Premium",
+        description="Lists all servers you activated for Legere Bot Premium",
         extras={"category": "Premium"},
     )
     @commands.bot_has_permissions(send_messages=True, embed_links=True)
     async def premium_list(self, ctx: commands.Context[Any]) -> None:
         await ctx.send(
-            "Everything in this version of TTS Bot is free, so you don't have any premium "
+            "Everything in this version of Legere Bot is free, so you don't have any premium "
             "servers — every server already has every feature unlocked!"
         )
 
     @premium.command(
         name="activate",
-        description="Activates a server for TTS Bot Premium!",
+        description="Activates a server for Legere Bot Premium!",
         extras={"category": "Premium"},
     )
     @commands.guild_only()
@@ -69,7 +69,7 @@ class Premium(commands.Cog):
 
     @premium.command(
         name="deactivate",
-        description="Deactivates a server from TTS Bot Premium.",
+        description="Deactivates a server from Legere Bot Premium.",
         extras={"category": "Premium"},
     )
     @commands.bot_has_permissions(send_messages=True, embed_links=True)

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Publica o TTS Bot Free em um novo repositorio publico no GitHub e ativa o GitHub Pages em /docs.
+Publica o Legere Bot em um repositorio publico no GitHub e ativa o GitHub Pages em /docs.
 
 .DESCRIPTION
 Nao requer gh CLI. Pede um Personal Access Token (PAT) do GitHub de forma segura (ou usa a
@@ -26,7 +26,7 @@ Exemplos:
 [CmdletBinding()]
 param(
     [string]$RepoName = "ttsbot-free",
-    [string]$Description = "TTS Bot gratis em Python: clone gratuito do Discord TTS Bot (Edge Neural, gTTS, eSpeak, SQLite, limites ilimitados) + site OAuth2 no GitHub Pages",
+    [string]$Description = "Legere Bot: clone gratuito em Python do Discord TTS Bot (Edge Neural, gTTS, eSpeak, SQLite, limites ilimitados) + site OAuth2 e painel admin criptografado no GitHub Pages",
     [switch]$SkipPages,
     [switch]$UseStoredCredential
 )
@@ -58,7 +58,7 @@ function Get-ErrorBody($ErrorRecord) {
 # ------------------------------------------------------------------ pre-checks
 $git = Get-Command git -ErrorAction SilentlyContinue
 if (-not $git) { Fail "git nao encontrado no PATH." }
-if (-not (Test-Path (Join-Path $repoRoot "bot.py"))) { Fail "Rode este script de dentro do repositorio do TTS Bot." }
+if (-not (Test-Path (Join-Path $repoRoot "bot.py"))) { Fail "Rode este script de dentro do repositorio do Legere Bot." }
 if (-not (Test-Path (Join-Path $repoRoot ".git"))) { Fail "O repositorio git ainda nao foi inicializado em $repoRoot." }
 
 # Garante que nada sigiloso esta rastreado pelo git (.env.example e o modelo publico).

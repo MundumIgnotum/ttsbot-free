@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src https://discord.com; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src 'self' https://discord.com; base-uri 'none'; form-action 'self'">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Painel estático de login OAuth2 do Discord para visualizar dados públicos do usuário — TTS Bot Free.">
-  <title>TTS Bot Free — Painel OAuth do Discord</title>
+  <meta name="description" content="Legere Bot — painel de login OAuth2 do Discord, permissões aceitas e área administrativa criptografada.">
+  <title>Legere Bot — Painel OAuth do Discord</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main class="card">
     <header class="hero">
-      <div class="logo" aria-hidden="true">TTS</div>
+      <div class="logo" aria-hidden="true">LB</div>
       <div>
-        <h1>TTS Bot Free</h1>
-        <p class="subtitle">Painel de login e informações do usuário via OAuth2 do Discord</p>
+        <h1>Legere Bot</h1>
+        <p class="subtitle">Painel de login, permissões do OAuth2 e área administrativa</p>
       </div>
     </header>
 
@@ -25,7 +25,7 @@
     <section id="view-gate">
       <h2>Login</h2>
       <p class="muted">
-        Entre com o usuário e senha de demonstração para liberar o botão de conexão com o Discord.
+        Entre com o usuário e senha de demonstração para liberar a conexão com o Discord.
       </p>
       <form id="gate-form" autocomplete="off">
         <label for="gate-user">Usuário</label>
@@ -36,10 +36,11 @@
       </form>
       <p id="gate-error" class="error hidden" role="alert"></p>
       <p class="note">
-        <strong>Aviso:</strong> este login é apenas uma demonstração que roda no seu navegador
-        (as credenciais ficam visíveis no código-fonte público). Ele não protege dados sigilosos.
+        <strong>Aviso:</strong> este login de demonstração roda no seu navegador
+        (as credenciais ficam visíveis no código-fonte público) e não protege dados sigilosos.
         A verificação real de identidade é feita pelo OAuth2 do Discord na próxima etapa, e nenhum
-        token do bot ou <em>Client Secret</em> é exposto aqui.
+        token do bot ou <em>Client Secret</em> é exposto aqui. A área administrativa é separada e
+        protegida por criptografia.
       </p>
     </section>
 
@@ -47,10 +48,18 @@
     <section id="view-oauth" class="hidden">
       <h2>Conectar com o Discord</h2>
       <p class="muted">
-        Clique no botão abaixo para autorizar o aplicativo e visualizar os dados públicos do seu
-        perfil do Discord (e o e-mail, caso você permita).
+        Entre com o Discord para ver os dados públicos do seu perfil (e o e-mail, caso você permita)
+        ou adicione o <strong>Legere Bot</strong> ao seu servidor. As permissões que você aceitar
+        ficam registradas neste navegador e aparecem no seu perfil e no painel administrativo.
       </p>
       <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
+      <button id="discord-invite" type="button" class="btn discord invite">Adicionar o Legere Bot ao meu servidor</button>
+      <p class="muted small">
+        Login: escopos <code>identify email guilds</code>. Adicionar o bot: escopos
+        <code>bot applications.commands identify guilds</code> — o escopo <code>bot</code> é
+        obrigatório para usar o Legere Bot. O fluxo usa OAuth2 com PKCE (S256) e nenhum
+        <em>Client Secret</em> é usado ou exposto no site.
+      </p>
 
       <div class="box">
         <h3>URI de redirecionamento usada por esta página</h3>
@@ -79,9 +88,26 @@
 
       <dl id="profile-fields" class="fields"></dl>
 
+      <div id="profile-scopes-box" class="box">
+        <h3>Permissões aceitas neste acesso</h3>
+        <div id="profile-scopes" class="chips"></div>
+        <p id="profile-bot-note" class="muted small hidden"></p>
+        <p id="profile-scopes-note" class="muted small"></p>
+      </div>
+
+      <div id="profile-guilds-box" class="box hidden">
+        <h3>Servidores visíveis (escopo <code>guilds</code>)</h3>
+        <p id="profile-guilds-count" class="muted small"></p>
+        <div id="profile-guilds" class="chips"></div>
+      </div>
+
       <details class="raw">
         <summary>Resposta completa da API (<code>GET /users/@me</code>)</summary>
         <pre id="profile-raw" class="mono"></pre>
+      </details>
+      <details class="raw">
+        <summary>Resposta completa da API (<code>GET /oauth2/@me</code>)</summary>
+        <pre id="profile-auth-raw" class="mono"></pre>
       </details>
 
       <div class="actions">
@@ -92,10 +118,72 @@
       <p id="profile-error" class="error hidden" role="alert"></p>
     </section>
 
+    <!-- 4) Login administrativo (criptografado no navegador) -->
+    <section id="view-admin-login" class="hidden">
+      <div class="admin-top">
+        <div>
+          <h2>Área administrativa</h2>
+          <p class="muted small">Acesso restrito ao administrador do Legere Bot.</p>
+        </div>
+        <span class="badge admin-badge">Admin criptografado</span>
+      </div>
+      <p class="muted">
+        Entre com as credenciais administrativas para desbloquear os dados criptografados
+        (AES-256-GCM + PBKDF2-SHA256) e ver quais permissões do OAuth2 os utilizadores aceitaram
+        ao entrar ou adicionar o Legere Bot.
+      </p>
+      <form id="admin-form" autocomplete="off">
+        <label for="admin-user">Usuário admin</label>
+        <input id="admin-user" name="admin_user" type="text" required autocapitalize="none" spellcheck="false" placeholder="Usuário administrativo">
+        <label for="admin-pass">Senha admin</label>
+        <input id="admin-pass" name="admin_password" type="password" required placeholder="Senha administrativa">
+        <button id="admin-submit" type="submit" class="btn primary">Desbloquear painel</button>
+      </form>
+      <p id="admin-error" class="error hidden" role="alert"></p>
+      <div class="actions admin-back-row">
+        <button id="admin-back" type="button" class="btn ghost small">Voltar ao site</button>
+      </div>
+      <p class="note">
+        <strong>Como funciona:</strong> o usuário e a senha administrativos não ficam em texto claro
+        no código; eles derivam a chave que descriptografa o arquivo <code>admin-data.enc.json</code>.
+        Como o site é estático (GitHub Pages), isso esconde os dados de visitantes sem a senha, mas
+        não substitui um servidor de autenticação. Use uma senha forte e exclusiva para o admin.
+      </p>
+    </section>
+
+    <!-- 5) Painel administrativo -->
+    <section id="view-admin-panel" class="hidden">
+      <div class="admin-top">
+        <div>
+          <h2>Painel administrativo</h2>
+          <p id="admin-summary" class="muted small"></p>
+        </div>
+        <div class="admin-actions">
+          <button id="admin-clear-local" type="button" class="btn danger small">Limpar registros locais</button>
+          <button id="admin-exit" type="button" class="btn ghost small">Sair do painel</button>
+        </div>
+      </div>
+      <p class="muted small">
+        Cada aba mostra uma permissão aceita. A permissão <code>bot</code> é obrigatória para usar o
+        Legere Bot; as demais só aparecem se o utilizador as tiver concedido. Somente autorizações
+        deste aplicativo (Client ID <code>1587907732684410983</code>) são exibidas.
+      </p>
+      <div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Permissões aceitas"></div>
+      <div id="admin-panel" class="admin-panel" role="tabpanel"></div>
+      <div class="admin-foot">
+        <button id="admin-export" type="button" class="btn small">Baixar registros locais (JSON)</button>
+        <span id="admin-source" class="muted small"></span>
+      </div>
+      <p id="admin-panel-error" class="error hidden" role="alert"></p>
+    </section>
+
     <footer class="footer">
-      <span>Projeto gratuito e de código aberto • <a href="https://github.com/MundumIgnotum/ttsbot-free" rel="noopener noreferrer" target="_blank">código no GitHub</a> • <a href="https://github.com/Discord-TTS/Bot" rel="noopener noreferrer" target="_blank">inspirado no Discord-TTS/Bot</a></span>
+      <span>Legere Bot • projeto gratuito e de código aberto • <a href="https://github.com/MundumIgnotum/ttsbot-free" rel="noopener noreferrer" target="_blank">código no GitHub</a> • <a href="https://github.com/Discord-TTS/Bot" rel="noopener noreferrer" target="_blank">inspirado no Discord-TTS/Bot</a></span>
+      <span class="footer-admin"><a href="#admin" id="open-admin">Área administrativa</a></span>
     </footer>
   </main>
+  <script src="admin-config.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="admin.js" defer></script>
 </body>
 </html>

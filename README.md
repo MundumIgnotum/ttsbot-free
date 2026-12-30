@@ -1,6 +1,6 @@
-# TTS Bot Free (Python) 🎙️
+# Legere Bot (Python) 🎙️
 
-Recriação fiel em Python do [Discord-TTS/Bot](https://github.com/Discord-TTS/Bot) — mas **100% gratuita**.
+O **Legere Bot** é uma recriação fiel em Python do [Discord-TTS/Bot](https://github.com/Discord-TTS/Bot) — mas **100% gratuita**.
 Sem AWS Polly, sem Google Cloud, sem DeepL, sem PostgreSQL e sem Patreon: tudo o que era pago no
 original agora funciona de graça, e os limites do servidor são configuráveis (inclusive **ilimitado**).
 
@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz e um site estático de OAuth2 do Discord em `docs/` para GitHub Pages.
+- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, registro das permissões aceitas e **área administrativa criptografada**.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
 - **Site (GitHub Pages):** <https://mundumignotum.github.io/ttsbot-free/>
@@ -24,7 +24,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 3. [Instalação](#instalação)
 4. [Configuração (`.env`)](#configuração-env)
 5. [Configurando o bot no Discord Developer Portal](#configurando-o-bot-no-discord-developer-portal)
-6. [Site de OAuth2 no GitHub Pages](#site-de-oauth2-no-github-pages)
+6. [Site de OAuth2, permissões e área administrativa (GitHub Pages)](#site-de-oauth2-permissões-e-área-administrativa-github-pages)
 7. [Comandos](#comandos)
 8. [Configurações por servidor (`/set`) e limites](#configurações-por-servidor-set-e-limites)
 9. [Modos de voz e ajustes de voz](#modos-de-voz-e-ajustes-de-voz)
@@ -47,7 +47,8 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 | Limites fixos no código (1500 chars, 20 na fila, 30s) | **Configuráveis por servidor**, com `ilimitado`/`unlimited`/`0` |
 | Premium via Patreon | Tudo desbloqueado; comandos `/premium` mantidos por compatibilidade |
 | Sem ajuste de tom/volume | `/set voice_tuning pitch|volume` (modo Edge) |
-| — | Site estático de login OAuth2 do Discord em `docs/` (GitHub Pages) |
+| Nome fixo "TTS Bot" | Renomeado para **Legere Bot** (`BOT_NAME`, padrão `Legere Bot`); nomes de comandos e comportamento continuam iguais |
+| — | Site estático em `docs/` (GitHub Pages): login OAuth2 com PKCE, registro das permissões aceitas e área admin criptografada (`#admin`) |
 
 ---
 
@@ -97,6 +98,7 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | — | **Obrigatório.** Token do bot (Developer Portal → Bot → Reset Token). |
+| `BOT_NAME` | `Legere Bot` | Nome exibido do bot nos rodapés/textos de fallback quando o nome do usuário do bot não está disponível. |
 | `PREFIX` | `-` | Prefixo global dos comandos de texto (pode ser mudado por servidor com `/set command_prefix`). |
 | `OWNER_IDS` | vazio | IDs de donos do bot separados por vírgula (comandos ocultos, ex.: `-sync`). |
 | `DEV_GUILD_ID` | vazio | ID de um servidor de testes: comandos slash são sincronizados nele (instantâneo). |
@@ -108,8 +110,14 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `LOG_LEVEL` | `INFO` | Nível de log (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `EDGE_VOICES_REFRESH_HOURS` | `24` | A cada quantas horas atualizar a lista de vozes Edge (`0` = nunca, usa a lista embutida). |
 | `DISCORD_CLIENT_ID` | vazio | Opcional — Client ID do aplicativo (usado só como referência; o site em `docs/` já tem o ID público embutido). |
-| `DISCORD_CLIENT_SECRET` | vazio | Opcional — **secreto**, apenas para uso no servidor (troca de código OAuth). **Nunca** coloque no site/frontend. |
-| `DISCORD_PUBLIC_KEY` | vazio | Opcional — chave pública do aplicativo (interações HTTP). |
+| `DISCORD_CLIENT_SECRET` | vazio | Opcional — **secreto**, apenas para uso no servidor. **Nunca** coloque no site/frontend (o site usa PKCE e não precisa dele). |
+| `DISCORD_PUBLIC_KEY` | vazio | Opcional — chave pública do aplicativo (interações HTTP). **Nunca** coloque no frontend. |
+
+> **Área administrativa do site:** o usuário e a senha do admin **não** ficam no `.env` do bot nem no repositório.
+> Eles são lidos apenas das variáveis de ambiente `ADMIN_USERNAME` e `ADMIN_PASSWORD` no momento em que você roda
+> `scripts/build_admin_data.mjs` (veja [Área administrativa criptografada](#área-administrativa-criptografada)).
+> O script grava somente o sal/verificador PBKDF2 em `docs/admin-config.js` e os dados cifrados em
+> `docs/admin-data.enc.json`; nunca grave a senha admin em arquivo versionado.
 
 ---
 
@@ -117,9 +125,10 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 
 1. Acesse <https://discord.com/developers/applications> e crie (ou abra) seu aplicativo.
 2. **Bot → Privileged Gateway Intents:** ative **Message Content Intent** (obrigatório para o bot ler mensagens). Salve.
-3. **Bot → Token:** copie o token para `DISCORD_TOKEN` no `.env`.
-4. **OAuth2 → Redirects:** adicione as URIs de redirecionamento do site (veja a seção seguinte).
-5. **Convite do bot:** use o link abaixo (escopos `bot` + `applications.commands`):
+   Sem isso o bot encerra ao iniciar com `PrivilegedIntentsRequired`.
+3. **Bot → Token:** copie o token para `DISCORD_TOKEN` no `.env`. Se o token já foi exposto em algum chat/log, clique em **Reset Token** e atualize o `.env`.
+4. **OAuth2 → Redirects:** adicione as URIs de redirecionamento do site (veja a seção seguinte). Sem a URI exata, o login e o botão de adicionar o bot falham com `Invalid OAuth2 redirect_uri`.
+5. **Convite do bot:** use o link abaixo (escopos `bot` + `applications.commands`, sem redirect):
 
    ```
    https://discord.com/oauth2/authorize?client_id=1587907732684410983&scope=bot+applications.commands&permissions=137743424
@@ -132,20 +141,105 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 
 ---
 
-## Site de OAuth2 no GitHub Pages
+## Site de OAuth2, permissões e área administrativa (GitHub Pages)
 
-O site está em [`docs/`](docs/) (`index.html`, `style.css`, `app.js`, `.nojekyll`) e é 100% estático. Ele é publicado no GitHub Pages (origem branch `main`, pasta `/docs`) em **<https://mundumignotum.github.io/ttsbot-free/>**.
+O site está em [`docs/`](docs/) e é 100% estático (HTML/CSS/JS puro, sem backend). Ele é publicado no GitHub Pages
+(origem branch `main`, pasta `/docs`) em **<https://mundumignotum.github.io/ttsbot-free/>**.
 
-### Como funciona
+Arquivos do site:
+
+| Arquivo | Função |
+| --- | --- |
+| `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil, login admin e painel admin. |
+| `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões). |
+| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas. |
+| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto) e painel por permissão. |
+| `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
+| `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
+| `docs/.nojekyll` | Faz o Pages publicar os arquivos estáticos diretamente, sem Jekyll. |
+
+### Fluxo do utilizador (login e “Adicionar o Legere Bot”)
 
 1. **Login de demonstração:** usuário `Utilizauser`, senha `PassFuckingHard123`.
    > ⚠️ **Aviso de segurança:** essa senha está escrita no `app.js` (código público) e roda só no navegador.
    > É apenas um portão visual de demonstração, **não é segurança real** — qualquer pessoa pode ler o código ou pular essa etapa.
-2. **“Entrar com Discord”:** o site redireciona para o Discord usando o fluxo **Implicit Grant** (`response_type=token`, escopos `identify email`) com o Client ID público `1587907732684410983`.
-3. O Discord devolve o token no **fragmento** da URL (`#access_token=...`), que não é enviado a nenhum servidor. O site valida o parâmetro `state`, guarda o token apenas em `sessionStorage` e limpa a URL.
-4. O site chama `GET https://discord.com/api/v10/users/@me` com `Authorization: Bearer <token>` e exibe:
-   avatar, nome de exibição, `@username`, ID, e-mail (se o escopo `email` for autorizado), e-mail verificado, locale, MFA, assinatura Nitro, hashes de avatar/banner, flags e o JSON completo da API.
-5. **Nenhum Client Secret é usado no site.** O fluxo implícito dispensa segredo; o `DISCORD_CLIENT_SECRET` fica somente no `.env` local/servidor. Se um dia você migrar para o fluxo `authorization_code`, a troca de código precisa de um backend (ex.: Cloudflare Worker, Vercel Function) — nunca coloque o segredo no frontend.
+2. **“Entrar com Discord”** (`login`): o site redireciona para o Discord usando **authorization code + PKCE (S256)** com os escopos
+   `identify email guilds`. O Discord devolve `?code=...&state=...`; o site valida o `state`, troca o código em
+   `POST https://discord.com/api/v10/oauth2/token` usando apenas `client_id` + `code_verifier` (**sem Client Secret**) e guarda o
+   token somente em `sessionStorage`. A URL é limpa em seguida.
+3. **“Adicionar o Legere Bot ao meu servidor”** (`bot_invite`): mesmo fluxo code + PKCE, com os escopos
+   `bot applications.commands identify guilds` e as permissões `137743424` (Ver Canais, Enviar Mensagens, Inserir Links,
+   Anexar Arquivos, Adicionar Reações, Ler Histórico, Conectar, Falar, Gerenciar Apelidos, Usar Emojis Externos).
+   O Discord redireciona com `?code=...&guild_id=...&permissions=...&state=...`; o site captura o servidor e as permissões,
+   troca o código pelo token e registra o evento.
+   > O escopo `bot` **não** aparece na lista de escopos do token do Discord (ele apenas adiciona o bot ao servidor). Por isso o
+   > site sempre inclui `bot` (e `applications.commands`) no registro quando o retorno veio do fluxo de adicionar o bot.
+4. **Perfil e permissões:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
+   para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
+   `GET /users/@me/guilds` (nomes dos servidores). A tela mostra os chips de permissões (com `bot` marcado como **obrigatório**),
+   os servidores visíveis e as respostas completas da API.
+5. **Registro local:** cada retorno é salvo no `localStorage` deste navegador em `legere.authorizations.v1` (até 100 registros,
+   atualizados por `(usuário, origem, servidor do bot)`). Registros de outros aplicativos são descartados.
+
+### Escopos exibidos no painel admin
+
+O painel mostra **somente as permissões realmente presentes nos dados** (mais `bot`, que sempre aparece e é obrigatório).
+Cada permissão vira uma **aba**, dividida em duas colunas: **Utilizadores** (quem concedeu) e **Servidores** (servidores onde o bot
+foi adicionado, vindos de `guild_id` no fluxo de convite). A aba `bot` lista todos os utilizadores/servidores que adicionaram o
+Legere Bot. Os dados são filtrados pelo Client ID `1587907732684410983`: tokens e registros de outros aplicativos nunca aparecem.
+
+Escopos reconhecidos (os mesmos do Gerador de URL OAuth2 do Discord): `bot`, `applications.commands`, `identify`, `email`,
+`connections`, `guilds`, `guilds.join`, `guilds.members.read`, `gdm.join`, `rpc`, `rpc.notifications.read`, `rpc.voice.read`,
+`rpc.voice.write`, `rpc.video.read`, `rpc.video.write`, `rpc.screenshare.read`, `rpc.screenshare.write`, `rpc.activities.write`,
+`webhook.incoming`, `messages.read`, `applications.builds.read`, `applications.store.update`, `applications.entitlements`,
+`role_connections.write`, `openid`, `applications.commands.permissions.update`.
+
+O site pede apenas os escopos necessários nos dois botões (login e adicionar o bot). Se você gerar um convite manualmente pelo
+Developer Portal com outros escopos e o utilizador autorizar pelo fluxo do site, o `/oauth2/@me` mostrará os escopos concedidos;
+os demais escopos da lista ficam prontos para aparecer no painel caso existam registros com eles.
+
+### Área administrativa criptografada
+
+A área admin fica no rodapé do site (**Área administrativa**, link `#admin`) ou em
+<https://mundumignotum.github.io/ttsbot-free/#admin>. Ela é separada do portão de demonstração e funciona assim:
+
+- **Credenciais nunca em texto claro:** `docs/admin.js` e `docs/admin-config.js` não contêm o usuário nem a senha admin.
+  A partir de `usuario + "\0" + senha`, o navegador deriva 64 bytes com **PBKDF2-HMAC-SHA256** (sal aleatório de 16 bytes,
+  210.000 iterações). Os primeiros 32 bytes são a chave **AES-256-GCM**; os últimos 32 bytes são o verificador salvo em
+  `docs/admin-config.js`.
+- **Dados cifrados:** `docs/admin-data.enc.json` contém `iv` (12 bytes), `salt` e `ciphertext||tag` (AES-256-GCM, AAD
+  `legere-admin-v1:<iterações>`). Sem a senha correta o conteúdo é ilegível; a senha errada falha antes mesmo de tentar descriptografar.
+- **Painel:** após o login, o painel combina o blob criptografado com os registros locais deste navegador, mostra o resumo,
+  as abas por permissão, as colunas de utilizadores e servidores, permite **baixar os registros locais em JSON**
+  (`legere-admin-local.json`) e **limpar os registros locais**.
+- **Limite honesto do site estático:** o GitHub Pages não tem backend. O blob em `docs/` é público (cifrado) e só é atualizado
+  quando você roda o gerador e faz push. Registros feitos por visitantes ficam no `localStorage` de cada navegador; a agregação
+  entre navegadores **não é automática**. Para juntar dados de várias pessoas sem backend, cada uma exporta o JSON local pelo painel
+  e você consolida com o script; para agregação realmente automática seria preciso um backend (ex.: Cloudflare Worker/Vercel Function)
+  fazendo a troca de código OAuth com o Client Secret guardado no servidor — nunca no frontend.
+- **Aviso:** como o blob e o verificador são públicos, use uma senha admin **forte e exclusiva**; a criptografia protege contra
+  visitantes casuais sem a senha, mas não substitui autenticação de servidor. Se a senha admin for exposta (por exemplo, compartilhada
+  em chat), troque-a rodando novamente o gerador e fazendo push.
+
+#### Gerando/atualizando os dados admin
+
+Pré-requisito: Node.js 18+ (testado com Node 24). O gerador usa apenas módulos nativos (`node:crypto`, `node:fs`), sem dependências extras.
+
+```powershell
+cd D:\BOT
+$env:ADMIN_USERNAME = "seu_usuario_admin"
+$env:ADMIN_PASSWORD = "sua_senha_admin_forte"
+# opcional: --input legere-admin-local.json (exportado pelo painel admin)
+node scripts/build_admin_data.mjs --input legere-admin-local.json
+Remove-Item Env:ADMIN_USERNAME, Env:ADMIN_PASSWORD
+```
+
+- Sem `--input`, o script gera um blob válido com lista vazia (é o estado inicial versionado).
+- Com `--input`, aceita `{ "records": [...] }` (formato exportado pelo painel) ou uma lista `[...]`; normaliza os campos, força `bot`
+  em registros de convite e ignora registros inválidos ou de outros aplicativos (o Client ID precisa ser `1587907732684410983`).
+- Saídas: `docs/admin-config.js` (novo sal + verificador) e `docs/admin-data.enc.json` (novo blob cifrado). Como o sal muda a cada
+  execução, rodar o gerador invalida o blob anterior — sempre faça commit dos dois arquivos juntos e use as mesmas credenciais.
+- O script imprime apenas contagens; nunca grava o usuário ou a senha em arquivo.
 
 ### URIs de redirecionamento (adicione em **OAuth2 → Redirects**)
 
@@ -155,19 +249,20 @@ O site calcula a URI sozinho (`origem + caminho da pasta`, sempre com barra no f
 - `http://localhost:8000/` — para testar localmente com `python -m http.server 8000 --directory docs`
 - Se você abrir o site por outro endereço/domínio personalizado, cadastre também a URI exibida na tela (`Copiar URI`).
 
-Sem a URI exata cadastrada, o Discord mostra o erro `Invalid OAuth2 redirect_uri`.
+Sem a URI exata cadastrada, o Discord mostra o erro `Invalid OAuth2 redirect_uri` (tanto no login quanto no botão de adicionar o bot).
 
 ### Publicando o site (GitHub Pages)
 
 O Pages deste repositório está configurado com origem no branch `main`, pasta `/docs`. O arquivo `docs/.nojekyll` evita o processamento Jekyll e permite que o Pages publique os arquivos estáticos **diretamente**, sem depender do GitHub Actions, quando o Actions está desabilitado ou indisponível.
 
-> **Observação sobre o GitHub Actions neste repositório:** no momento da publicação, os runners hospedados do GitHub ficaram presos em fila (degradação do Actions e fila presa também em outro repositório da mesma conta). Por isso o Actions foi temporariamente desativado em **Settings → Actions → General** para o Pages publicar direto via `.nojekyll`. Os testes foram rodados localmente (`219 passed, 4 skipped`) e o workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) continua no repositório para quando o Actions for reativado.
+> **Observação sobre o GitHub Actions neste repositório:** no momento da publicação, os runners hospedados do GitHub ficaram presos em fila (degradação do Actions e fila presa também em outro repositório da mesma conta). Por isso o Actions foi temporariamente desativado em **Settings → Actions → General** para o Pages publicar direto via `.nojekyll`. Os testes foram rodados localmente (`224 passed, 4 skipped`) e o workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) continua no repositório para quando o Actions for reativado.
 
 1. Envie o repositório para o GitHub (veja [Publicando no GitHub](#publicando-no-github)).
 2. No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / pasta `/docs` → Save** (o script `scripts/publish.ps1` já tenta configurar isso pela API).
 3. O site fica em `https://mundumignotum.github.io/ttsbot-free/`; qualquer push para `main` que altere `docs/` republica o site.
 4. Volte em **OAuth2 → Redirects** e adicione exatamente essa URL (com a barra no final).
-5. Abra o site, faça o login de demonstração (`Utilizauser` / `PassFuckingHard123`) e clique em **Entrar com Discord**.
+5. Abra o site, faça o login de demonstração (`Utilizauser` / `PassFuckingHard123`) e clique em **Entrar com Discord** ou em **Adicionar o Legere Bot ao meu servidor**.
+6. Para o painel admin, abra **Área administrativa** (`#admin`) e entre com as credenciais definidas no gerador.
 
 ### Testando localmente
 
@@ -175,6 +270,8 @@ O Pages deste repositório está configurado com origem no branch `main`, pasta 
 D:\BOT\.venv\Scripts\python.exe -m http.server 8000 --directory D:\BOT\docs
 # abra http://localhost:8000/ e cadastre http://localhost:8000/ em OAuth2 -> Redirects
 ```
+
+> O login admin usa WebCrypto (PBKDF2/AES-GCM), que funciona em `https://` e em `http://localhost`; em `http://` com outro host o navegador pode bloquear o `crypto.subtle`.
 
 ---
 
@@ -322,7 +419,7 @@ $env:TTSBOT_ONLINE_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete.
+A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, além da marca `Legere Bot` (`BOT_NAME` e rodapés).
 
 ---
 
@@ -346,7 +443,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -U
 
 O script:
 
-1. verifica se `.env`, `data/` ou `.venv/` não estão rastreados pelo git (`.env.example` é permitido);
+1. verifica se `.env`, `data/` ou `.venv/` não estão rastreados pelo git (`.env.example` é permitido) — mantenha também Client Secret, token do bot, chave pública e credenciais admin fora de `docs/` e de qualquer arquivo versionado;
 2. autentica em `GET /user`;
 3. cria o repositório público (padrão `ttsbot-free`) se ainda não existir, ou reaproveita o existente;
 4. configura o remote `origin` e envia a branch `main` usando o token apenas no cabeçalho temporário do push;
@@ -396,9 +493,11 @@ D:\BOT
 │     ├─ settings.py           # settings, setup e grupo /set
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
-├─ docs/                       # site estático OAuth2 (GitHub Pages): index.html, style.css, app.js, .nojekyll
-├─ scripts/publish.ps1         # publica no GitHub + configura Pages em main:/docs
-├─ tests/                      # suíte pytest
+├─ docs/                       # site estático (GitHub Pages): index.html, style.css, app.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
+├─ scripts/
+│  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs
+│  └─ build_admin_data.mjs     # gera admin-config.js + admin-data.enc.json (PBKDF2 + AES-256-GCM)
+├─ tests/                      # suíte pytest (inclui test_branding.py)
 └─ .github/workflows/tests.yml # CI (pytest; requer GitHub Actions habilitado)
 ```
 

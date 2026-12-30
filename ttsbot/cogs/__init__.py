@@ -1,1 +1,1 @@
-"""Discord command cogs for TTS Bot Free."""
+"""Discord command cogs for Legere Bot."""
