@@ -247,6 +247,18 @@ async function handleOAuthCallback() {
       query.get("error_description") || (hash && hash.get("error_description")) || error;
     message = `A autorização do Discord falhou: ${description}`;
     clearToken();
+  } else if (!state && code) {
+    // Código vindo de link de autorização manual (portal/URL Generator), sem state/PKCE:
+    // o bot pode até ter sido adicionado, mas sem o code_verifier o site não troca o código.
+    const inviteNote = query.get("guild_id")
+      ? " O bot foi adicionado ao servidor, mas esta autorização não foi registrada no site."
+      : " Esta autorização não foi registrada no site.";
+    message =
+      "O Discord retornou um código sem state/PKCE — provavelmente você usou um link de autorização " +
+      "gerado fora do site (portal)." +
+      inviteNote +
+      ' Para registrar a autorização, use os botões "Entrar com Discord" ou "Adicionar o Legere Bot ao meu servidor".';
+    clearToken();
   } else if (!expectedState || state !== expectedState) {
     message =
       "A resposta do OAuth não corresponde a esta sessão (state inválido). " +
