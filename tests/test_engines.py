@@ -76,6 +76,19 @@ def test_extension_for(config, catalog):
     assert synth.extension_for("espeak") == "wav"
 
 
+def test_is_cached_tracks_cache_file(config, catalog):
+    synth = Synthesizer(config, catalog)
+    request = make_request()
+    path = synth.cache_path_for(request)
+
+    assert synth.is_cached(request) is False
+    path.write_bytes(b"")
+    assert synth.is_cached(request) is False  # arquivo vazio não conta como cache
+    path.write_bytes(b"audio")
+    assert synth.is_cached(request) is True
+    assert synth.cache_path_for(make_request(text="outra frase")) != path
+
+
 def test_cleanup_tmp(config, catalog):
     synth = Synthesizer(config, catalog)
     leftover = config.tmp_dir / "leftover.mp3"

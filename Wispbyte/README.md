@@ -114,6 +114,29 @@ Se aparecer `PrivilegedIntentsRequired`, ative **Message Content Intent** em
 
 ---
 
+## Diagnóstico de atraso (delay)
+
+Cada mensagem lida em canal de voz gera uma linha de tempos no console:
+
+```text
+TTS timings in guild 123456: queue=0ms translate=0ms synth=1450ms (generated) play=210ms total=1660ms
+```
+
+- `queue`: tempo entre a mensagem entrar na fila e começar a ser processada (inclui esperar o áudio anterior terminar e a síntese dele).
+- `translate`: tradução, quando `/set translation` está ligado.
+- `synth`: síntese. `(generated)` é rede (Edge/gTTS) + FFmpeg; `(cache)` é áudio repetido com a mesma voz/velocidade/texto, sem rede.
+- `play`: criação do processo FFmpeg que decodifica o MP3 para o Discord (depende da CPU).
+- `total`: soma até o bot começar a enviar o áudio; o atraso percebido inclui ainda o buffer de voz do Discord (tipicamente ~0,2–0,5 s).
+
+Como interpretar:
+
+- **`queue` alto:** a fila está acumulada (mensagens anteriores ainda tocando). O bot sintetiza uma mensagem por vez, só depois que a anterior termina.
+- **`synth` alto com `(generated)` e `play` baixo:** o tempo está na rede/TTS (Microsoft Edge ou Google). Compare `edge` e `gtts` e teste textos curtos.
+- **`synth` baixo com `(cache)` e `play` alto:** o gargalo é CPU/FFmpeg do Wispbyte (a mensagem repetida não tem rede, mas ainda abre o FFmpeg para tocar).
+- **Tudo baixo e ainda há atraso:** sobra o transporte de voz do Discord (UDP/jitter buffer e conexão do servidor). Use `/ping` para ver o tempo de ida e volta HTTP do bot ao Discord; se `/ping` também estiver alto, é a rede/host do Wispbyte.
+
+---
+
 ## Problemas comuns
 
 | Sintoma no console | Causa provável | Solução |

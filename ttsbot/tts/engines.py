@@ -99,6 +99,18 @@ class Synthesizer:
     def extension_for(self, mode: str) -> str:
         return "wav" if mode == "espeak" else "mp3"
 
+    def cache_path_for(self, request: SynthRequest) -> Path:
+        """Final cache file path for ``request`` (exists or not)."""
+        return self.cache_dir / f"{self.cache_key(request)}.{self.extension_for(request.mode)}"
+
+    def is_cached(self, request: SynthRequest) -> bool:
+        """True when ``synthesize(request)`` can return a cached file without network/TTS."""
+        try:
+            path = self.cache_path_for(request)
+            return path.exists() and path.stat().st_size > 0
+        except OSError:
+            return False
+
     def cleanup_tmp(self) -> None:
         """Remove leftovers from previous runs."""
         try:
@@ -153,7 +165,7 @@ class Synthesizer:
             raise TTSEngineError("empty text")
 
         extension = self.extension_for(request.mode)
-        final_path = self.cache_dir / f"{self.cache_key(request)}.{extension}"
+        final_path = self.cache_path_for(request)
         if final_path.exists() and final_path.stat().st_size > 0:
             try:
                 os.utime(final_path, None)

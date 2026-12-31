@@ -34,6 +34,8 @@ class TTSRequest:
     max_length: int = 30  # seconds, 0 = unlimited
     translation_lang: str | None = None
     author_id: int = 0
+    # Momento (time.monotonic) em que a mensagem entrou na fila; 0 = desconhecido.
+    enqueued_at: float = 0.0
 
 
 class GuildPlayer:
@@ -66,6 +68,8 @@ class GuildPlayer:
     def enqueue(self, request: TTSRequest) -> bool:
         if self._closed:
             return False
+        if not request.enqueued_at:
+            request.enqueued_at = time.monotonic()
         self.queue.put_nowait(request)
         return True
 
@@ -108,9 +112,15 @@ class GuildPlayer:
 
     async def _play(self, request: TTSRequest) -> None:
         generation = self._generation
+        started = time.perf_counter()
+        queue_wait_ms = (
+            max(0.0, started - request.enqueued_at) * 1000.0 if request.enqueued_at else 0.0
+        )
         text = request.text
+        translate_ms = 0.0
 
         if request.translation_lang:
+            translate_started = time.perf_counter()
             try:
                 translated = await translate_text(
                     self.bot.session, text, request.translation_lang
@@ -119,6 +129,7 @@ class GuildPlayer:
                     text = translated
             except Exception as exc:
                 log.warning("Translation failed in guild %s: %s", self.guild.id, exc)
+            translate_ms = (time.perf_counter() - translate_started) * 1000.0
 
         synth_request = SynthRequest(
             text=text,
@@ -128,6 +139,12 @@ class GuildPlayer:
             pitch=request.pitch,
             volume=request.volume,
         )
+        is_cached = getattr(self.bot.synth, "is_cached", None)
+        try:
+            cache_hit = bool(is_cached(synth_request)) if callable(is_cached) else False
+        except Exception:
+            cache_hit = False
+        synth_started = time.perf_counter()
         try:
             path = await self.bot.synth.synthesize(synth_request)
         except Exception as exc:
@@ -139,6 +156,7 @@ class GuildPlayer:
                 exc,
             )
             return
+        synth_ms = (time.perf_counter() - synth_started) * 1000.0
 
         if generation != self._generation or self._closed:
             return
@@ -157,6 +175,7 @@ class GuildPlayer:
                 log.warning("Voice playback error in guild %s: %s", self.guild.id, error)
             loop.call_soon_threadsafe(done.set)
 
+        play_started = time.perf_counter()
         try:
             source = discord.FFmpegPCMAudio(
                 str(path),
@@ -176,6 +195,21 @@ class GuildPlayer:
                 source.cleanup()
             self.current = None
             return
+        play_ms = (time.perf_counter() - play_started) * 1000.0
+        total_ms = (time.perf_counter() - started) * 1000.0
+        # Diagnóstico de atraso: queue = espera na fila; translate/synth = rede/CPU de
+        # síntese (cache = arquivo reaproveitado, sem rede); play = criar/abrir o FFmpeg.
+        log.info(
+            "TTS timings in guild %s: queue=%.0fms translate=%.0fms synth=%.0fms (%s) "
+            "play=%.0fms total=%.0fms",
+            self.guild.id,
+            queue_wait_ms,
+            translate_ms,
+            synth_ms,
+            "cache" if cache_hit else "generated",
+            play_ms,
+            total_ms,
+        )
 
         try:
             await done.wait()
