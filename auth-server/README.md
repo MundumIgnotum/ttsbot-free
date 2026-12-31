@@ -87,6 +87,10 @@ No Discord Developer Portal, cadastre também
 `http://localhost:8787/oauth/callback` para testar localmente (ou use apenas o
 Redirect URI de produção e teste o restante pelo site publicado).
 
+O `server.mjs` carrega automaticamente `auth-server/.env` (ou `./.env` da pasta
+onde o processo roda) ao iniciar, sem sobrescrever variáveis já definidas no
+ambiente do host. O arquivo `.env` é ignorado pelo Git — nunca faça commit dele.
+
 Testes automatizados (não usam rede nem credenciais reais):
 
 ```powershell
@@ -113,6 +117,11 @@ Wispbyte escolhendo a imagem **Node.js** (Node 18+):
    (ou `DB_PATH=data/store.json`, conforme a pasta onde o processo inicia).
    Para ativar o GitHub sync, cadastre também `GITHUB_TOKEN` (e, se quiser mudar,
    `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_SYNC_DEBOUNCE_SECONDS`).
+   Se o painel do host não permitir criar variáveis personalizadas, envie um
+   arquivo `.env` (modelo em `.env.example`) pela página **Files** para a pasta
+   `auth-server/` do servidor: ele é lido ao iniciar e não precisa estar no Git.
+   Depois de um **Pull** da integração com o GitHub, confirme que o `.env`
+   continua lá (o deploy pode substituir os arquivos da pasta).
 4. O servidor já escuta em `0.0.0.0` e usa `PORT` ou `SERVER_PORT` (injetadas pelo
    Wispbyte). No painel, aponte o subdomínio/porta principal para a porta alocada.
 5. Acesse `https://SEU_SUBDOMINIO/health` e confirme `{"ok":true,"service":"legere-auth"}`.

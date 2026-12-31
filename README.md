@@ -372,7 +372,8 @@ perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
   restante do servidor funciona igual. Detalhes em [`auth-server/README.md`](auth-server/README.md).
 - Banco JSON (`DB_PATH`, padrão `auth-server/data/store.json`): grava login, servidores, autorizações, escopos, perfil,
   `verify_key` e metadados; **tokens do Discord não são gravados** e `state`, handoffs e tokens de sessão/admin só ficam como hash
-  SHA-256. O Client Secret fica apenas em variável de ambiente (`DISCORD_CLIENT_SECRET`).
+  SHA-256. O Client Secret fica apenas em variável de ambiente (`DISCORD_CLIENT_SECRET`). O `server.mjs` também lê
+  automaticamente `auth-server/.env` (ou `./.env`), sem sobrescrever variáveis já definidas no host; o `.env` é ignorado pelo Git.
 - CORS restrito a `ALLOWED_ORIGINS` (mais a origem de `PUBLIC_SITE_URL`); `return_to` só aceita origens permitidas.
 - **Ativar no site:** publique o servidor (ex.: segundo servidor Node no Wispbyte, Railway, Render, Fly.io ou VPS), cadastre
   `https://SEU_BACKEND/oauth/callback` em **OAuth2 → Redirects**, copie `.env.example` para `.env`/variáveis do host

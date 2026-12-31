@@ -13,6 +13,7 @@ import {
   createAuthServer,
   generateVerifyKey,
   loadConfig,
+  parseDotEnv,
 } from "../server.mjs";
 import {
   ADMIN_CONFIG_PATH,
@@ -547,6 +548,28 @@ test("body invalido no handoff/admin retorna 400", async (t) => {
     body: JSON.stringify({ code: "curto" }),
   });
   assert.equal(missing.status, 400);
+});
+
+test(".env local: parseDotEnv le KEY=VALOR, aspas, export e comentarios", () => {
+  const parsed = parseDotEnv(
+    [
+      "\uFEFF# comentario",
+      "DISCORD_CLIENT_SECRET=abc123",
+      "DISCORD_REDIRECT_URI=https://x.test/oauth/callback",
+      'ADMIN_PASSWORD="senha com # e espacos"',
+      "export GITHUB_TOKEN='tok_123'",
+      "PUBLIC_SITE_URL=https://mundumignotum.github.io/ttsbot-free/ # comentario",
+      "INVALID KEY=nao entra",
+      "SEM_VALOR=",
+    ].join("\r\n")
+  );
+  assert.equal(parsed.DISCORD_CLIENT_SECRET, "abc123");
+  assert.equal(parsed.DISCORD_REDIRECT_URI, "https://x.test/oauth/callback");
+  assert.equal(parsed.ADMIN_PASSWORD, "senha com # e espacos");
+  assert.equal(parsed.GITHUB_TOKEN, "tok_123");
+  assert.equal(parsed.PUBLIC_SITE_URL, "https://mundumignotum.github.io/ttsbot-free/");
+  assert.equal(parsed["INVALID KEY"], undefined);
+  assert.equal(parsed.SEM_VALOR, "");
 });
 
 /* ------------------------------------------------- GitHub sync (opcional) */

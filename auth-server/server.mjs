@@ -18,6 +18,7 @@
  * Sem dependencias externas: Node.js 18+ (fetch global, node:crypto, node:http).
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -176,6 +177,68 @@ function httpError(statusCode, message) {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
+}
+
+/* ------------------------------------------------------------ .env local */
+/**
+ * Le um arquivo .env simples: KEY=VALOR por linha, # comentarios, aspas
+ * opcionais (simples ou duplas) e prefixo "export ". Nao faz expansao de
+ * variaveis nem interpreta comandos.
+ */
+export function parseDotEnv(text) {
+  const result = {};
+  const source = String(text || "").replace(/^\uFEFF/, "");
+  for (const rawLine of source.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("export ")) line = line.slice(7).trim();
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = line.slice(eq + 1).trim();
+    if (
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      const quote = value[0];
+      value = value.slice(1, -1);
+      if (quote === '"') {
+        value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t");
+      }
+    } else {
+      // Comentario no fim da linha sem aspas: "VALOR # comentario".
+      const hash = value.search(/\s#/);
+      if (hash !== -1) value = value.slice(0, hash).trim();
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+/**
+ * Carrega auth-server/.env (ou ./.env, na pasta onde o processo roda) sem
+ * sobrescrever variaveis ja definidas no ambiente do host. Retorna o caminho
+ * carregado ou null.
+ */
+export function loadDotEnv(env = process.env) {
+  const candidates = [resolve(HERE, ".env"), resolve(process.cwd(), ".env")];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    let parsed = {};
+    try {
+      parsed = parseDotEnv(readFileSync(file, "utf8"));
+    } catch (_err) {
+      continue;
+    }
+    for (const [key, value] of Object.entries(parsed)) {
+      const existing = env[key];
+      if (typeof existing !== "string" || !existing.trim()) env[key] = value;
+    }
+    return file;
+  }
+  return null;
 }
 
 /* --------------------------------------------------------------- config */
@@ -936,6 +999,8 @@ const isMain =
 
 if (isMain) {
   try {
+    const envFile = loadDotEnv(process.env);
+    if (envFile) console.log(`[legere-auth] variaveis carregadas de ${envFile}`);
     const { server, config, githubSync } = createAuthServer({ env: process.env });
     server.listen(config.port, config.host, () => {
       const base = `http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`;
