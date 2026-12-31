@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **configurador do bot** para o utilizador montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil).
+- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor e os envia automaticamente ao painel admin.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
 - **Site (GitHub Pages):** <https://mundumignotum.github.io/ttsbot-free/>
@@ -143,22 +143,38 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 
 ## Site de OAuth2, permissões e área administrativa (GitHub Pages)
 
-O site está em [`docs/`](docs/) e é 100% estático (HTML/CSS/JS puro, sem backend). Ele é publicado no GitHub Pages
-(origem branch `main`, pasta `/docs`) em **<https://mundumignotum.github.io/ttsbot-free/>**.
+O site está em [`docs/`](docs/) e é 100% estático (HTML/CSS/JS puro). Ele é publicado no GitHub Pages
+(origem branch `main`, pasta `/docs`) em **<https://mundumignotum.github.io/ttsbot-free/>**. Por padrão funciona sem
+backend; opcionalmente, o servidor de login em [`auth-server/`](auth-server/README.md) guarda os registros no servidor
+e os envia automaticamente ao painel administrativo.
 
 Arquivos do site:
 
 | Arquivo | Função |
 | --- | --- |
-| `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil mínimo + configurador do bot, login admin e painel admin. |
-| `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, formulário do configurador e detalhes do admin). |
-| `docs/app.js` | OAuth2 com PKCE, chamadas à API do Discord, registro local das permissões aceitas e dados detalhados do perfil (para o admin), convite do bot com servidor escolhido, configurador do bot e preferências locais. |
-| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão e bloco “Dados completos do perfil (admin)” em cada utilizador. |
+| `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil mínimo + `verify_key` + primeiros passos + códigos do bot + configurador, login admin e painel admin. |
+| `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, código de verificação, comandos do bot, formulário do configurador, histórico de logins e detalhes do admin). |
+| `docs/app.js` | OAuth2 com PKCE (modo estático) ou redirecionamento para o servidor de login, chamadas à API do Discord, registro das permissões aceitas e dados detalhados do perfil (para o admin), `verify_key` estável, convite do bot com servidor escolhido, configurador do bot e preferências locais. |
+| `docs/auth-config.js` | Configuração do servidor de login opcional: `apiBase` vazio (`""`) = modo estático; preenchido = usa `auth-server/`. Nunca coloque Client Secret aqui. |
+| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão, aba **logins** (histórico), bloco “Dados completos do perfil (admin)” e carregamento automático dos registros do servidor de login (`/api/admin/login` + `/api/admin/records`). |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
 | `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
 | `docs/.nojekyll` | Faz o Pages publicar os arquivos estáticos diretamente, sem Jekyll. |
 
 ### Fluxo do utilizador (login e “Adicionar o Legere Bot”)
+
+O site tem **dois modos** (controlados por `docs/auth-config.js`):
+
+- **Modo estático (padrão, `apiBase: ""`):** o login usa **authorization code + PKCE (S256)** direto no navegador, sem
+  Client Secret; os registros (login, servidores, autorizações, `verify_key`) ficam apenas no `localStorage` deste navegador.
+- **Modo servidor de login (`apiBase` preenchido):** o botão **Entrar com Discord** (e o convite do bot) redireciona para
+  `${apiBase}/oauth/login`; o servidor [`auth-server/`](auth-server/README.md) guarda `state` + PKCE + `client_secret`,
+  troca o código, grava login/servidores/autorizações/`verify_key` e devolve o utilizador ao site com
+  `?auth=ok&handoff=...` (código de uso único, 2 min). O site troca o handoff em `POST /api/handoff` por uma sessão de 12h
+  (guardada em `sessionStorage`), carrega o perfil em `GET /api/me` e o painel admin carrega tudo automaticamente. Nenhum
+  token do Discord ou Client Secret é gravado no banco nem devolvido ao site.
+
+Passos:
 
 1. **Login de demonstração:** usuário `Utilizauser`, senha `PassFuckingHard123`.
    > ⚠️ **Aviso de segurança:** essa senha está escrita no `app.js` (código público) e roda só no navegador.
@@ -182,24 +198,38 @@ Arquivos do site:
    > `guild_id`, e o nome do servidor aparece no painel admin (o perfil público não mostra servidores). Quando o convite é
    > iniciado pelo perfil com um servidor escolhido, o site envia `guild_id` + `disable_guild_select=true` e guarda o nome
    > escolhido para o registro/admin; sem servidor escolhido, o nome aparece como `Servidor <id>`.
-4. **Perfil público mínimo:** com o token, o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
+4. **Perfil público mínimo:** com o token (modo estático), o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
-   `GET /users/@me/guilds` (servidores). No perfil público aparecem somente o **avatar**, o **nome de exibição**, o **`@usuário`**,
-   um aviso de privacidade, o **convite do bot com a escolha do servidor** e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail, verificação de e-mail, idioma,
-   MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões aceitas, servidores visíveis e as
-   respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem mais na tela pública**: ficam guardados apenas no registro
-   local deste navegador e são exibidos somente na **área administrativa**.
-5. **Registro local:** cada retorno é salvo no `localStorage` deste navegador em `legere.authorizations.v1` (até 100 registros,
-   atualizados por `(usuário, origem, servidor do bot)`). Além dos campos básicos (permissões, servidor do bot, lista de
-   servidores), o registro guarda `profile` (campos detalhados normalizados), `rawUser` (resposta de `GET /users/@me`) e
-   `rawAuth` (resposta de `GET /oauth2/@me`). Registros de outros aplicativos são descartados. Registros antigos gravados antes
-   desta atualização não têm esses campos até o utilizador entrar novamente; no admin eles aparecem com o aviso
-   “Sem dados detalhados neste registro”.
+   `GET /users/@me/guilds` (servidores). No modo servidor, o perfil vem de `GET /api/me`. No perfil público aparecem somente o
+   **avatar**, o **nome de exibição**, o **`@usuário`**, um aviso de privacidade, o **código de verificação (`verify_key`)** com
+   botão **Copiar código**, os **Primeiros passos**, os **Códigos do Legere Bot (comandos)** com botão Copiar em cada comando,
+   o **convite do bot com a escolha do servidor** e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail,
+   verificação de e-mail, idioma, MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões
+   aceitas, servidores visíveis e as respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem na tela pública**: ficam
+   guardados no registro (local e/ou no servidor de login) e são exibidos somente na **área administrativa**.
+5. **`verify_key`:** cada utilizador recebe um código estável `LGRE-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX` (34 caracteres). No modo
+   servidor ele é gerado e guardado no banco; no modo estático é gerado no navegador e guardado em
+   `localStorage` (`legere.verifykeys.v1`), mantendo-se o mesmo a cada novo login. O código aparece no perfil do utilizador e
+   em todos os registros do painel admin.
+6. **Registro:** no modo estático cada retorno é salvo no `localStorage` deste navegador em `legere.authorizations.v1` (até 100
+   registros, atualizados por `(usuário, origem, servidor do bot)`); no modo servidor o registro é gravado no banco do
+   `auth-server/` (e uma cópia local é mantida como reserva). Além dos campos básicos (permissões, servidor do bot, lista de
+   servidores, `manageableGuilds`, `guildsFromCache`), o registro guarda `verifyKey`, `email`, `permissions`, `loginAt`,
+   `authorizedAt`, `userAgent`, `authMethod` (`static` ou `server`), `profile` (campos detalhados normalizados), `rawUser`
+   (resposta de `GET /users/@me`) e `rawAuth` (resposta de `GET /oauth2/@me`). Registros de outros aplicativos são descartados.
+   Registros antigos gravados antes desta atualização não têm esses campos até o utilizador entrar novamente; no admin eles
+   aparecem com o aviso “Sem dados detalhados neste registro”.
 
 ### Perfil público, convite do bot e configurador
 
-Depois de entrar com o Discord, o perfil mostra o essencial da conta e duas seções:
+Depois de entrar com o Discord, o perfil mostra o essencial da conta e as seções abaixo:
 
+- **Seu código de verificação:** exibe o `verify_key` do utilizador com o botão **Copiar código** e uma nota explicando onde
+  ele fica guardado (no navegador, no modo estático, ou no servidor de login e no painel admin).
+- **Primeiros passos:** lista numerada (copiar o código, adicionar o bot, `/setup`, `/join`, `/settings` ou `/set`) para
+  quem está chegando agora.
+- **Códigos do Legere Bot (comandos):** lista de 12 comandos com descrição e botão **Copiar** em cada um: `/join`, `/leave`,
+  `/setup`, `/settings`, `/voices`, `/tts`, `/set`, `/clear`, `/help`, `/ping`, `/invite` e `/translation_languages`.
 - **Adicionar o Legere Bot ao seu servidor:** o seletor **“Servidor onde adicionar o bot”** lista os servidores em que o
   utilizador pode adicionar o bot (proprietário, **Administrador** ou **Gerenciar Servidor**). Ao escolher um servidor e clicar
   em **Adicionar o Legere Bot**, o site inicia o fluxo `bot_invite` com `guild_id=<servidor>` e `disable_guild_select=true`,
@@ -264,9 +294,16 @@ A área admin fica no rodapé do site (**Área administrativa**, link `#admin`) 
   `docs/admin-config.js`.
 - **Dados cifrados:** `docs/admin-data.enc.json` contém `iv` (12 bytes), `salt` e `ciphertext||tag` (AES-256-GCM, AAD
   `legere-admin-v1:<iterações>`). Sem a senha correta o conteúdo é ilegível; a senha errada falha antes mesmo de tentar descriptografar.
-- **Painel:** após o login, o painel combina o blob criptografado com os registros locais deste navegador, mostra o resumo,
-  as abas por permissão, as colunas de utilizadores e servidores, permite **baixar os registros locais em JSON**
-  (`legere-admin-local.json`) e **limpar os registros locais**.
+- **Painel:** após o login, o painel combina o blob criptografado, os registros do servidor de login (quando
+  `docs/auth-config.js` tem `apiBase`) e os registros locais deste navegador, mostra o resumo, as abas por permissão
+  (`bot` primeiro, `applications.commands`, `identify`, `email`, `guilds`, ...), as colunas de utilizadores e servidores e a
+  aba **logins** (última, marcada como `histórico`), que lista **todos os logins e convites** do mais recente para o mais
+  antigo com data, `verify_key`, e-mail, escopos, servidores, servidor/permissões do bot (no convite), User-Agent e método
+  (`servidor de login` ou `navegador (estático)`). A linha **Fonte** mostra `blob criptografado: N`, `local deste navegador: N`,
+  `servidor de login: N registro(s)` (ou `não configurado`, ou `falha ao carregar (...)`) e registros ignorados. O botão
+  **Atualizar servidor** recarrega `/api/admin/records` reutilizando o token administrativo de 8h (renovando-o se expirar), e
+  **Baixar registros (JSON)** exporta todos os registros visíveis (blob + servidor + locais) em `legere-admin-registros.json`
+  (pronto para `scripts/build_admin_data.mjs --input`). Também há **Limpar registros locais**.
 - **Dados completos do perfil (admin):** cada cartão de utilizador tem um bloco expansível `<details>` com ID, nome de usuário,
   nome de exibição, discriminador, e-mail, e-mail verificado, idioma (locale), MFA ativo, assinatura (Nitro), avatar/banner (hash),
   cor de destaque, flags públicas, flags, conta do sistema, chips dos servidores visíveis pelo escopo `guilds` (até 30 + “+N
@@ -275,9 +312,11 @@ A área admin fica no rodapé do site (**Área administrativa**, link `#admin`) 
   como o e-mail vindo do login, são preservados). Registros antigos sem esses dados mostram “Sem dados detalhados neste registro”.
 - **Limite honesto do site estático:** o GitHub Pages não tem backend. O blob em `docs/` é público (cifrado) e só é atualizado
   quando você roda o gerador e faz push. Registros feitos por visitantes ficam no `localStorage` de cada navegador; a agregação
-  entre navegadores **não é automática**. Para juntar dados de várias pessoas sem backend, cada uma exporta o JSON local pelo painel
-  e você consolida com o script; para agregação realmente automática seria preciso um backend (ex.: Cloudflare Worker/Vercel Function)
-  fazendo a troca de código OAuth com o Client Secret guardado no servidor — nunca no frontend.
+  entre navegadores **não é automática**. Para agregação automática de verdade, publique o servidor de login opcional
+  [`auth-server/`](auth-server/README.md) e preencha `apiBase` em `docs/auth-config.js`: o servidor faz a troca de código OAuth
+  com o Client Secret guardado só nele (nunca no frontend), guarda login/servidores/autorizações/`verify_key` e o painel admin
+  carrega tudo ao desbloquear. Sem o servidor, cada pessoa exporta o JSON pelo painel (`legere-admin-registros.json`) e você
+  consolida com o script.
 - **Aviso:** como o blob e o verificador são públicos, use uma senha admin **forte e exclusiva**; a criptografia protege contra
   visitantes casuais sem a senha, mas não substitui autenticação de servidor. Se a senha admin for exposta (por exemplo, compartilhada
   em chat), troque-a rodando novamente o gerador e fazendo push.
@@ -290,19 +329,46 @@ Pré-requisito: Node.js 18+ (testado com Node 24). O gerador usa apenas módulos
 cd D:\BOT
 $env:ADMIN_USERNAME = "seu_usuario_admin"
 $env:ADMIN_PASSWORD = "sua_senha_admin_forte"
-# opcional: --input legere-admin-local.json (exportado pelo painel admin)
-node scripts/build_admin_data.mjs --input legere-admin-local.json
+# opcional: --input legere-admin-registros.json (exportado pelo painel admin)
+node scripts/build_admin_data.mjs --input legere-admin-registros.json
 Remove-Item Env:ADMIN_USERNAME, Env:ADMIN_PASSWORD
 ```
 
 - Sem `--input`, o script gera um blob válido com lista vazia (é o estado inicial versionado).
-- Com `--input`, aceita `{ "records": [...] }` (formato exportado pelo painel) ou uma lista `[...]`; normaliza os campos, força `bot`
+- Com `--input`, aceita `{ "records": [...] }` (formato exportado pelo painel), a resposta de `GET /api/admin/records` do
+  `auth-server/` (`{ application, records, users }`) ou uma lista `[...]`; normaliza os campos (incluindo `id`, `email`,
+  `verifyKey`/`verify_key`, `permissions`, `guildsFromCache`, `loginAt`, `authorizedAt`, `userAgent`, `authMethod`), força `bot`
   em registros de convite e ignora registros inválidos ou de outros aplicativos (o Client ID precisa ser `1587907732684410983`).
   Os dados detalhados do perfil (`profile`, `rawUser` e `rawAuth`) são preservados no blob cifrado; se `profile` não existir, os
-  campos são derivados de `rawUser` quando possível.
+  campos são derivados de `rawUser` quando possível. O script também aceita o JSON de `--input` com registros `login` do servidor.
 - Saídas: `docs/admin-config.js` (novo sal + verificador) e `docs/admin-data.enc.json` (novo blob cifrado). Como o sal muda a cada
   execução, rodar o gerador invalida o blob anterior — sempre faça commit dos dois arquivos juntos e use as mesmas credenciais.
 - O script imprime apenas contagens; nunca grava o usuário ou a senha em arquivo.
+
+### Servidor de login opcional (`auth-server/`)
+
+Para guardar os logins no servidor e enviá-los automaticamente ao painel admin (login, servidores, autorizações, escopos,
+perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
+
+- **Node.js 18.17+**, zero dependências externas (`node:http`, `node:crypto`, `fetch`; não precisa de `npm install`).
+- Fluxo: `GET /oauth/login` (gera `state` de 32 bytes + PKCE S256 e redireciona ao Discord) → `GET /oauth/callback`
+  (valida `state` de uso único com 10 min de validade e `iss === "https://discord.com"`, troca o código em
+  `https://discord.com/api/oauth2/token` com `client_id` + `client_secret` + `code_verifier`, consulta `/users/@me`,
+  `/oauth2/@me` e `/users/@me/guilds` se `guilds` foi concedido, gera `verify_key` estável e grava no banco JSON) → redireciona ao
+  site com `?auth=ok&handoff=...` (código de uso único válido por 2 minutos).
+- API do site: `POST /api/handoff` (código → sessão de 12h), `GET /api/me`, `POST /api/logout`.
+- API admin: `POST /api/admin/login` (mesmas credenciais admin do site, token de 8h) e `GET /api/admin/records`.
+- Banco JSON (`DB_PATH`, padrão `auth-server/data/store.json`): grava login, servidores, autorizações, escopos, perfil,
+  `verify_key` e metadados; **tokens do Discord não são gravados** e `state`, handoffs e tokens de sessão/admin só ficam como hash
+  SHA-256. O Client Secret fica apenas em variável de ambiente (`DISCORD_CLIENT_SECRET`).
+- CORS restrito a `ALLOWED_ORIGINS` (mais a origem de `PUBLIC_SITE_URL`); `return_to` só aceita origens permitidas.
+- **Ativar no site:** publique o servidor (ex.: segundo servidor Node no Wispbyte, Railway, Render, Fly.io ou VPS), cadastre
+  `https://SEU_BACKEND/oauth/callback` em **OAuth2 → Redirects**, copie `.env.example` para `.env`/variáveis do host
+  (`DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `ALLOWED_ORIGINS`,
+  `DB_PATH`, `PORT`/`SERVER_PORT`) e coloque a URL pública em `docs/auth-config.js` (`apiBase`, sem barra no final). Para voltar ao
+  modo estático, deixe `apiBase: ""`.
+- **Nunca** faça commit do `.env` nem do Client Secret. Se o host apagar arquivos a cada reinício, use disco/volume persistente
+  para o banco. Guia completo: [`auth-server/README.md`](auth-server/README.md).
 
 ### URIs de redirecionamento (adicione em **OAuth2 → Redirects**)
 
@@ -311,6 +377,8 @@ O site calcula a URI sozinho (`origem + caminho da pasta`, sempre com barra no f
 - `https://mundumignotum.github.io/ttsbot-free/` — URL pública do GitHub Pages (cadastre exatamente assim, com a barra no final)
 - `http://localhost:8000/` — para testar localmente com `python -m http.server 8000 --directory docs`
 - Se você abrir o site por outro endereço/domínio personalizado, cadastre também a URI exibida na tela (`Copiar URI`).
+- **No modo servidor de login:** cadastre também `https://SEU_BACKEND/oauth/callback` (a mesma URL de `DISCORD_REDIRECT_URI`).
+  Nesse modo a tela de login mostra a URI do servidor (`<apiBase>/oauth/callback`) em vez da URI do site.
 
 Sem a URI exata cadastrada, o Discord mostra o erro `Invalid OAuth2 redirect_uri` (tanto no login quanto no botão de adicionar o bot).
 
@@ -492,6 +560,13 @@ $env:TTSBOT_ONLINE_TESTS = "1"
 
 A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, além da marca `Legere Bot` (`BOT_NAME` e rodapés).
 
+Servidor de login opcional (Node.js 18+; não usa rede nem credenciais reais):
+
+```powershell
+cd D:\BOT\auth-server
+npm test        # ou: node --test test/*.test.mjs
+```
+
 ---
 
 ## Publicando no GitHub
@@ -564,7 +639,8 @@ D:\BOT
 │     ├─ settings.py           # settings, setup e grupo /set
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
-├─ docs/                       # site estático (GitHub Pages): index.html, style.css, app.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
+├─ docs/                       # site (GitHub Pages): index.html, style.css, app.js, auth-config.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
+├─ auth-server/                # servidor de login opcional (Node 18+, zero deps): server.mjs, db.mjs, package.json, .env.example, README.md, test/
 ├─ Wispbyte/                   # implantação no Wispbyte: bot.py (FFmpeg via imageio-ffmpeg), requirements.txt, .env.example, README.md
 ├─ scripts/
 │  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs

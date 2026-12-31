@@ -13,7 +13,11 @@
  *    outros aplicativos são ignorados.
  *  - Além do blob, o painel combina os registros locais deste navegador
  *    (localStorage "legere.authorizations.v1"), gravados pelo app.js quando um
- *    utilizador entra com o Discord ou adiciona o bot pelo site.
+ *    utilizador entra com o Discord ou adiciona o bot pelo site, e os registros
+ *    do servidor de login opcional (auth-server/), buscados em /api/admin/records
+ *    com as mesmas credenciais administrativas.
+ *  - Cada registro guarda login, servidores, autorizações (escopos), perfil e o
+ *    verify_key do utilizador; a aba "logins" mostra o histórico completo.
  */
 (function () {
   "use strict";
@@ -88,9 +92,18 @@
     unlocked: false,
     blobRecords: [],
     localRecords: [],
+    serverRecords: [],
     combined: [],
     blobCount: 0,
     localCount: 0,
+    serverCount: 0,
+    serverConfigured: false,
+    serverLoaded: false,
+    serverError: "",
+    serverSkipped: 0,
+    adminCreds: null,
+    adminToken: "",
+    adminTokenExpiresAt: 0,
     blobMissing: false,
     skipped: 0,
     activeScope: "bot",
@@ -313,6 +326,19 @@
     return Object.values(profile).some((value) => value !== null) ? profile : null;
   }
 
+  function normalizeDate(value) {
+    if (typeof value !== "string" || !value) return "";
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? "" : new Date(parsed).toISOString();
+  }
+
+  function normalizeVerifyKey(raw) {
+    const value = raw && (raw.verifyKey ?? raw.verify_key);
+    if (typeof value !== "string") return null;
+    const cleaned = value.trim().toUpperCase();
+    return /^[A-Z0-9][A-Z0-9-]{4,63}$/.test(cleaned) ? cleaned : null;
+  }
+
   function normalizeRecord(raw) {
     if (!raw || typeof raw !== "object") return null;
     if (raw.appId && String(raw.appId) !== APP_CLIENT_ID) return null;
@@ -346,34 +372,58 @@
       }
     }
 
-    const parsedDate = typeof raw.acceptedAt === "string" ? Date.parse(raw.acceptedAt) : NaN;
-    const acceptedAt = Number.isNaN(parsedDate) ? "" : new Date(parsedDate).toISOString();
+    const acceptedAt = normalizeDate(raw.acceptedAt) || normalizeDate(raw.loginAt);
+    const loginAt = normalizeDate(raw.loginAt) || acceptedAt;
     const username = typeof raw.username === "string" ? raw.username : "";
     const displayName =
       typeof raw.displayName === "string" && raw.displayName ? raw.displayName : username;
+    const permissionsRaw =
+      typeof raw.permissions === "number" && Number.isFinite(raw.permissions)
+        ? String(Math.trunc(raw.permissions))
+        : typeof raw.permissions === "string"
+          ? raw.permissions.trim()
+          : "";
+    const recordId =
+      typeof raw.id === "string" && /^[A-Za-z0-9-]{8,64}$/.test(raw.id) ? raw.id : null;
 
     return {
+      id: recordId,
       appId: APP_CLIENT_ID,
       userId,
       username,
       displayName,
       avatar: typeof raw.avatar === "string" && raw.avatar ? raw.avatar : null,
+      email: profileString(raw.email),
+      verifyKey: normalizeVerifyKey(raw),
       scopes: Array.from(scopes),
+      permissions: /^\d{1,25}$/.test(permissionsRaw) ? permissionsRaw : null,
       botGuildId,
       botGuildName:
         typeof raw.botGuildName === "string" && raw.botGuildName ? raw.botGuildName : null,
       guilds,
+      guildsFromCache: typeof raw.guildsFromCache === "boolean" ? raw.guildsFromCache : null,
       // Dados detalhados do perfil: exibidos somente no painel administrativo.
       profile: normalizeProfile(raw),
       rawUser: plainObject(raw.rawUser),
       rawAuth: plainObject(raw.rawAuth),
       source,
       acceptedAt,
+      loginAt,
+      authorizedAt: normalizeDate(raw.authorizedAt) || acceptedAt,
+      userAgent:
+        typeof raw.userAgent === "string" && raw.userAgent ? raw.userAgent.slice(0, 200) : null,
+      authMethod: raw.authMethod === "server" || raw.authMethod === "static" ? raw.authMethod : null,
     };
   }
 
   function recordKey(record) {
-    return [record.userId, record.source, record.botGuildId || "", record.acceptedAt].join("|");
+    return [
+      record.userId,
+      record.source,
+      record.botGuildId || "",
+      record.acceptedAt,
+      record.id || "",
+    ].join("|");
   }
 
   function prepareRecords(rawList) {
@@ -417,6 +467,7 @@
 
     const users = new Map();
     const servers = new Map();
+    const logins = [];
 
     for (const record of sorted) {
       const guildForBot = record.botGuildId
@@ -424,6 +475,28 @@
         : null;
       const botGuildName =
         record.botGuildName || (guildForBot && guildForBot.name) || null;
+
+      logins.push({
+        key: recordKey(record),
+        id: record.id,
+        userId: record.userId,
+        username: record.username,
+        displayName: record.displayName,
+        avatar: record.avatar,
+        source: record.source,
+        acceptedAt: record.acceptedAt,
+        loginAt: record.loginAt || record.acceptedAt,
+        verifyKey: record.verifyKey,
+        email: record.email || (record.profile && record.profile.email) || null,
+        scopes: record.scopes.slice(),
+        permissions: record.permissions,
+        botGuildId: record.botGuildId,
+        botGuildName: botGuildName || record.botGuildName || null,
+        guilds: record.guilds.slice(),
+        guildsFromCache: record.guildsFromCache,
+        userAgent: record.userAgent,
+        authMethod: record.authMethod,
+      });
 
       let user = users.get(record.userId);
       if (!user) {
@@ -440,6 +513,12 @@
           rawUser: null,
           rawAuth: null,
           updatedAt: "",
+          verifyKey: null,
+          loginsCount: 0,
+          lastLoginAt: "",
+          authMethods: new Set(),
+          lastUserAgent: null,
+          invitePermissions: null,
         };
         users.set(record.userId, user);
       }
@@ -449,6 +528,13 @@
       if (record.displayName) user.displayName = record.displayName;
       user.avatar = record.avatar;
       user.updatedAt = record.acceptedAt || user.updatedAt;
+      user.loginsCount += 1;
+      const loginMoment = record.loginAt || record.acceptedAt || "";
+      if (loginMoment) user.lastLoginAt = loginMoment;
+      if (record.verifyKey) user.verifyKey = record.verifyKey;
+      if (record.authMethod) user.authMethods.add(record.authMethod);
+      if (record.userAgent) user.lastUserAgent = record.userAgent;
+      if (record.permissions) user.invitePermissions = record.permissions;
       for (const scope of record.scopes) user.scopes.add(scope);
       if (record.scopes.includes("bot")) user.hasBot = true;
 
@@ -523,6 +609,7 @@
       users: Array.from(users.values()),
       servers: Array.from(servers.values()),
       tabs,
+      logins: logins.reverse(),
     };
   }
 
@@ -577,7 +664,9 @@
   function renderTabs(model) {
     const container = $("admin-tabs");
     container.replaceChildren();
-    if (!model.tabs.includes(state.activeScope)) state.activeScope = "bot";
+    if (state.activeScope !== "logins" && !model.tabs.includes(state.activeScope)) {
+      state.activeScope = "bot";
+    }
 
     for (const scope of model.tabs) {
       const info = scopeInfo(scope);
@@ -603,6 +692,24 @@
       });
       container.append(tab);
     }
+
+    // Aba especial: histórico de todos os logins/convites (com verify_key, servidores e autorizações).
+    const loginTab = el("button", "tab tab-logins");
+    loginTab.type = "button";
+    loginTab.setAttribute("role", "tab");
+    loginTab.dataset.scope = "logins";
+    loginTab.setAttribute("aria-selected", state.activeScope === "logins" ? "true" : "false");
+    loginTab.classList.toggle("active", state.activeScope === "logins");
+    loginTab.title = `Todos os logins e convites do bot — ${model.logins.length} registro(s)`;
+    loginTab.append(el("span", "tab-scope", "logins"));
+    loginTab.append(el("span", "tab-tag", "histórico"));
+    loginTab.append(el("span", "tab-count", `${model.logins.length}L`));
+    loginTab.addEventListener("click", () => {
+      state.activeScope = "logins";
+      renderTabs(model);
+      renderPanel(model);
+    });
+    container.append(loginTab);
   }
 
   function boolText(value) {
@@ -620,6 +727,17 @@
   function accentText(value) {
     if (value === null || value === undefined) return "—";
     return `#${Number(value).toString(16).padStart(6, "0")}`;
+  }
+
+  function authMethodText(methods) {
+    const labels = [];
+    if (methods && methods.has("server")) labels.push("servidor de login");
+    if (methods && methods.has("static")) labels.push("navegador (estático)");
+    return labels.length ? labels.join(", ") : null;
+  }
+
+  function loginSourceText(source) {
+    return source === "bot_invite" ? "convite do bot" : "login";
   }
 
   function safeJsonText(value) {
@@ -676,6 +794,16 @@
       addDetailRow(list, "Flags públicas", profile.publicFlags ?? null);
       addDetailRow(list, "Flags", profile.flags ?? null);
       addDetailRow(list, "Conta do sistema", boolText(profile.system));
+      addDetailRow(list, "Código de verificação (verify_key)", user.verifyKey ?? null);
+      addDetailRow(
+        list,
+        "Último login",
+        user.lastLoginAt ? formatDate(user.lastLoginAt) : null
+      );
+      addDetailRow(list, "Logins/convites registrados", user.loginsCount || null);
+      addDetailRow(list, "Método de autenticação", authMethodText(user.authMethods));
+      addDetailRow(list, "Permissões do convite do bot", user.invitePermissions ?? null);
+      addDetailRow(list, "Último User-Agent", user.lastUserAgent ?? null);
       details.append(list);
     }
 
@@ -741,9 +869,111 @@
       card.append(el("p", "entity-meta", `Servidores visíveis via guilds: ${user.guildsMap.size}`));
     }
 
+    if (user.verifyKey) {
+      card.append(el("p", "entity-meta verify-line", `verify_key: ${user.verifyKey}`));
+    }
+    if (user.lastLoginAt) {
+      card.append(
+        el(
+          "p",
+          "entity-date",
+          `Último login em ${formatDate(user.lastLoginAt)} • ${user.loginsCount} login(s)/convite(s)`
+        )
+      );
+    }
     card.append(el("p", "entity-date", `Autorizado em ${formatDate(user.updatedAt)}`));
     card.append(userDetails(user));
     return card;
+  }
+
+  function loginCard(login) {
+    const card = el("article", "entity login-card");
+    const head = el("div", "entity-head");
+    head.append(
+      avatarImage(
+        userAvatarUrl({ id: login.userId, avatar: login.avatar }),
+        login.displayName || login.username || "?"
+      )
+    );
+    const names = el("div", "entity-names");
+    names.append(el("strong", null, login.displayName || login.username || "Utilizador"));
+    names.append(el("span", "muted small", `@${login.username || "?"} • ID ${login.userId}`));
+    head.append(names);
+    const badge = el(
+      "span",
+      login.source === "bot_invite" ? "chip login-badge invite" : "chip login-badge",
+      loginSourceText(login.source)
+    );
+    head.append(badge);
+    card.append(head);
+
+    const list = el("dl", "fields admin-fields");
+    addDetailRow(list, "Data do login", formatDate(login.loginAt || login.acceptedAt));
+    addDetailRow(list, "verify_key", login.verifyKey ?? null);
+    addDetailRow(list, "E-mail", login.email ?? null);
+    addDetailRow(
+      list,
+      "Método",
+      login.authMethod === "server"
+        ? "servidor de login"
+        : login.authMethod === "static"
+          ? "navegador (estático)"
+          : null
+    );
+    addDetailRow(list, "Autorizações (escopos)", login.scopes.join(", ") || null);
+    addDetailRow(
+      list,
+      "Servidores visíveis",
+      login.guilds.length
+        ? login.guilds.map((guild) => guild.name || `Servidor ${guild.id}`).join(", ")
+        : "nenhum"
+    );
+    if (login.source === "bot_invite") {
+      addDetailRow(
+        list,
+        "Bot adicionado em",
+        login.botGuildName || (login.botGuildId ? `Servidor ${login.botGuildId}` : null)
+      );
+      addDetailRow(list, "Permissões do bot", login.permissions ?? null);
+    }
+    addDetailRow(list, "User-Agent", login.userAgent ?? null);
+    card.append(list);
+    return card;
+  }
+
+  function renderLoginsPanel(model, panel) {
+    const head = el("div", "scope-head");
+    head.append(el("h3", "scope-title", "logins (histórico completo)"));
+    head.append(
+      el(
+        "p",
+        "muted small",
+        "Todos os logins e convites do bot registrados (blob criptografado, servidor de login e " +
+          "este navegador), do mais recente para o mais antigo, com verify_key, servidores e " +
+          "autorizações."
+      )
+    );
+    panel.append(head);
+
+    if (!model.logins.length) {
+      panel.append(
+        el(
+          "p",
+          "note",
+          "Nenhum login registrado ainda. Entre com o Discord ou adicione o Legere Bot pelo site " +
+            "para os registros aparecerem aqui."
+        )
+      );
+      return;
+    }
+
+    const column = el("section", "admin-col admin-col-full");
+    const heading = el("h4", "col-title");
+    heading.append(el("span", null, "Logins e convites"));
+    heading.append(el("span", "col-count", String(model.logins.length)));
+    column.append(heading);
+    for (const login of model.logins) column.append(loginCard(login));
+    panel.append(column);
   }
 
   function serverCard(server, userMap) {
@@ -792,9 +1022,13 @@
 
   function renderPanel(model) {
     const scope = state.activeScope;
-    const info = scopeInfo(scope);
     const panel = $("admin-panel");
     panel.replaceChildren();
+    if (scope === "logins") {
+      renderLoginsPanel(model, panel);
+      return;
+    }
+    const info = scopeInfo(scope);
 
     const head = el("div", "scope-head");
     head.append(el("h3", "scope-title", scope === "bot" ? "bot (obrigatório)" : scope));
@@ -855,14 +1089,26 @@
 
     $("admin-summary").textContent =
       `${model.users.length} utilizador(es) • ${model.servers.length} servidor(es) • ` +
+      `${model.logins.length} login(s)/convite(s) • ` +
       `${model.tabs.length} aba(s) de permissão • aplicativo ${APP_NAME} (${APP_CLIENT_ID})`;
 
     const source = [];
     if (state.blobMissing) source.push("blob criptografado ausente");
     else source.push(`blob criptografado: ${state.blobCount} registro(s)`);
     source.push(`local deste navegador: ${state.localCount} registro(s)`);
-    if (state.skipped) source.push(`${state.skipped} registro(s) ignorado(s) de outro aplicativo/inválido(s)`);
+    if (!state.serverConfigured) {
+      source.push("servidor de login: não configurado");
+    } else if (state.serverError) {
+      source.push(`servidor de login: ${state.serverError}`);
+    } else {
+      source.push(`servidor de login: ${state.serverCount} registro(s)`);
+    }
+    const skipped = state.skipped + state.serverSkipped;
+    if (skipped) source.push(`${skipped} registro(s) ignorado(s) de outro aplicativo/inválido(s)`);
     $("admin-source").textContent = `Fonte: ${source.join(" • ")}`;
+
+    const refreshButton = $("admin-refresh");
+    if (refreshButton) refreshButton.disabled = !state.serverConfigured || !state.unlocked;
 
     renderTabs(model);
     renderPanel(model);
@@ -871,19 +1117,30 @@
   /* --------------------------------------------------------------- estado/dados */
   function refreshRecordState() {
     const blob = dedupeRecords(state.blobRecords);
+    const server = dedupeRecords(state.serverRecords);
     const local = dedupeRecords(state.localRecords);
     state.blobCount = blob.length;
+    state.serverCount = server.length;
     state.localCount = local.length;
-    state.combined = dedupeRecords(blob.concat(local));
+    state.combined = dedupeRecords(blob.concat(server, local));
   }
 
   function lockState() {
     state.unlocked = false;
     state.blobRecords = [];
     state.localRecords = [];
+    state.serverRecords = [];
     state.combined = [];
     state.blobCount = 0;
     state.localCount = 0;
+    state.serverCount = 0;
+    state.serverConfigured = false;
+    state.serverLoaded = false;
+    state.serverError = "";
+    state.serverSkipped = 0;
+    state.adminCreds = null;
+    state.adminToken = "";
+    state.adminTokenExpiresAt = 0;
     state.blobMissing = false;
     state.skipped = 0;
     state.activeScope = "bot";
@@ -907,6 +1164,120 @@
     const button = $("admin-submit");
     button.disabled = busy;
     button.textContent = busy ? "Verificando..." : "Desbloquear painel";
+  }
+
+  /* ------------------------------------------- servidor de login (opcional) */
+  function authApiBase() {
+    const cfg = window.LEGERE_AUTH_CONFIG;
+    const raw = cfg && typeof cfg.apiBase === "string" ? cfg.apiBase.trim() : "";
+    return /^https?:\/\/[^\s]+$/i.test(raw) ? raw.replace(/\/+$/, "") : "";
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    if (typeof AbortController !== "function") return fetch(url, options);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function ensureAdminToken(apiBase, username, password) {
+    const now = Date.now();
+    if (state.adminToken && state.adminTokenExpiresAt > now) return state.adminToken;
+    const response = await fetchWithTimeout(
+      `${apiBase}/api/admin/login`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+        cache: "no-store",
+      },
+      8000
+    );
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    if (!response.ok || !data || !data.token) {
+      if (response.status === 401) {
+        throw new Error(
+          "credenciais administrativas recusadas pelo servidor (use as mesmas do servidor)"
+        );
+      }
+      const detail = data && data.error ? data.error : `HTTP ${response.status}`;
+      throw new Error(detail);
+    }
+    state.adminToken = data.token;
+    const parsedExpiry = data.expiresAt ? Date.parse(data.expiresAt) : NaN;
+    state.adminTokenExpiresAt = Number.isFinite(parsedExpiry)
+      ? parsedExpiry
+      : now + 8 * 60 * 60 * 1000;
+    return state.adminToken;
+  }
+
+  async function fetchServerRecords(options) {
+    const refresh = Boolean(options && options.refresh);
+    const apiBase = authApiBase();
+    state.serverConfigured = Boolean(apiBase);
+    if (!apiBase || !state.adminCreds) return;
+    if (state.serverLoaded && !refresh) return;
+    state.serverError = "";
+    state.serverSkipped = 0;
+    try {
+      let token = await ensureAdminToken(
+        apiBase,
+        state.adminCreds.username,
+        state.adminCreds.password
+      );
+      let response = await fetchWithTimeout(
+        `${apiBase}/api/admin/records`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" },
+        8000
+      );
+      if (response.status === 401) {
+        // Token administrativo expirado: renova uma vez com as credenciais em memória.
+        state.adminToken = "";
+        token = await ensureAdminToken(
+          apiBase,
+          state.adminCreds.username,
+          state.adminCreds.password
+        );
+        response = await fetchWithTimeout(
+          `${apiBase}/api/admin/records`,
+          { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" },
+          8000
+        );
+      }
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_err) {
+        data = null;
+      }
+      if (!response.ok || !data) {
+        const detail = data && data.error ? data.error : `HTTP ${response.status}`;
+        throw new Error(detail);
+      }
+      const prepared = prepareRecords(Array.isArray(data.records) ? data.records : []);
+      state.serverRecords = prepared.records;
+      state.serverSkipped = prepared.skipped;
+      state.serverLoaded = true;
+      state.serverError = "";
+    } catch (error) {
+      state.serverLoaded = true;
+      state.serverRecords = [];
+      state.serverSkipped = 0;
+      const detail = error && error.message ? error.message : String(error);
+      state.serverError =
+        error && error.name === "AbortError"
+          ? "tempo esgotado ao conectar ao servidor de login"
+          : `falha ao carregar (${detail})`;
+    }
   }
 
   async function handleAdminLogin(event) {
@@ -960,6 +1331,14 @@
       state.localRecords = localPrepared.records;
       state.blobMissing = missing;
       state.skipped = blobPrepared.skipped + localPrepared.skipped;
+      state.serverRecords = [];
+      state.serverSkipped = 0;
+      state.serverError = "";
+      state.serverLoaded = false;
+      state.serverConfigured = Boolean(authApiBase());
+      state.adminCreds = { username, password };
+      state.adminToken = "";
+      state.adminTokenExpiresAt = 0;
       state.unlocked = true;
       state.activeScope = "bot";
       refreshRecordState();
@@ -968,6 +1347,16 @@
       $("admin-panel-error").classList.add("hidden");
       $("admin-panel-error").textContent = "";
       renderDashboard();
+
+      // Registros do servidor de login (login, servidores, autorizações, verify_key):
+      // carregados automaticamente; se falhar, o painel continua com blob + registros locais.
+      if (state.serverConfigured) {
+        await fetchServerRecords();
+        if (state.unlocked) {
+          refreshRecordState();
+          renderDashboard();
+        }
+      }
     } catch (error) {
       lockState();
       showAdminError(error && error.message ? error.message : String(error));
@@ -1011,18 +1400,20 @@
   }
 
   function exportLocalRecords() {
-    const prepared = prepareRecords(readLocalRecordsRaw());
+    // Exporta todos os registros visíveis (blob + servidor de login + este navegador)
+    // para importar em scripts/build_admin_data.mjs e atualizar o blob criptografado.
+    const records = state.unlocked ? state.combined.slice() : prepareRecords(readLocalRecordsRaw()).records;
     const exported = {
       version: 1,
       application: { id: APP_CLIENT_ID, name: APP_NAME },
       exportedAt: new Date().toISOString(),
-      records: prepared.records,
+      records,
     };
     const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "legere-admin-local.json";
+    anchor.download = "legere-admin-registros.json";
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
@@ -1055,6 +1446,25 @@
     $("admin-exit").addEventListener("click", leaveAdmin);
     $("admin-export").addEventListener("click", exportLocalRecords);
     $("admin-clear-local").addEventListener("click", clearLocalRecords);
+    const refreshButton = $("admin-refresh");
+    if (refreshButton) {
+      refreshButton.disabled = true;
+      refreshButton.addEventListener("click", async () => {
+        if (!state.unlocked || !state.adminCreds || refreshButton.disabled) return;
+        refreshButton.disabled = true;
+        refreshButton.textContent = "Atualizando...";
+        try {
+          await fetchServerRecords({ refresh: true });
+          if (state.unlocked) {
+            refreshRecordState();
+            renderDashboard();
+          }
+        } finally {
+          refreshButton.textContent = "Atualizar servidor";
+          if (state.unlocked) refreshButton.disabled = !state.serverConfigured;
+        }
+      });
+    }
 
     window.addEventListener("hashchange", () => {
       if (window.location.hash !== "#admin") return;

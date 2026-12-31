@@ -1,15 +1,23 @@
-/* Legere Bot — painel OAuth2 do Discord (GitHub Pages, 100% estático).
+/* Legere Bot — painel OAuth2 do Discord (GitHub Pages).
+ *
+ * Modos:
+ *  - Estático (padrão, docs/auth-config.js com apiBase vazio): o fluxo usa o
+ *    "authorization code grant" com PKCE (S256) no próprio navegador, usando só
+ *    client_id + code_verifier. Nenhum Client Secret é usado neste site público.
+ *    Os registros (login, servidores, autorizações, verify_key) ficam no
+ *    localStorage deste navegador.
+ *  - Servidor de login opcional (auth-server/, apiBase preenchido): o site
+ *    redireciona para /oauth/login no servidor, que guarda state + PKCE + o
+ *    Client Secret, grava login/servidores/autorizações/verify_key e devolve o
+ *    utilizador com um código de handoff de uso único. O site troca o handoff
+ *    por uma sessão em /api/handoff e carrega o perfil em /api/me.
  *
  * Segurança:
- *  - O fluxo usa o "authorization code grant" com PKCE (S256): o Discord devolve
- *    um código de uso único na query string, trocado no próprio navegador por um
- *    token de acesso usando apenas client_id + code_verifier. Nenhum Client
- *    Secret é necessário (e ele NUNCA deve ser colocado neste site público).
  *  - O login de demonstração (usuário/senha abaixo) roda só no navegador e
  *    serve apenas como portão visual; qualquer pessoa pode ler o app.js.
  *    A identidade real é verificada pelo próprio Discord no OAuth2.
- *  - As permissões (scopes) aceitas são consultadas em GET /oauth2/@me e
- *    guardadas apenas no localStorage deste navegador para o painel admin.
+ *  - As permissões (scopes) aceitas são consultadas em GET /oauth2/@me (ou
+ *    vindas do servidor de login) e guardadas para o painel admin.
  *  - A área administrativa fica em admin.js e usa dados criptografados
  *    (AES-256-GCM + PBKDF2-SHA256) em admin-data.enc.json.
  */
@@ -34,6 +42,24 @@ const AUTHORIZATIONS_KEY = "legere.authorizations.v1";
 const BOT_CONFIG_KEY = "legere.botconfig.v1";
 // Última lista de servidores gerenciáveis por utilizador (para o convite do bot, que não pede guilds).
 const GUILD_CACHE_KEY = "legere.guilds.v1";
+// Código de verificação (verify_key) estável por utilizador no modo estático.
+const VERIFY_KEYS_KEY = "legere.verifykeys.v1";
+
+// Comandos do Legere Bot exibidos na área do utilizador (com botão Copiar).
+const BOT_COMMANDS = [
+  ["/join", "Entra no canal de voz em que você está e começa a ler as mensagens."],
+  ["/leave", "Sai do canal de voz e para de falar."],
+  ["/setup", "Escolhe o canal de texto que o bot deve ler (pede permissão de administrador). Ex.: /setup #geral"],
+  ["/settings", "Abre o menu para ajustar as configurações do servidor e as suas preferências."],
+  ["/voices", "Mostra as vozes disponíveis e qual voz você está usando."],
+  ["/tts", "Gera o áudio TTS na hora e envia no canal de texto. Ex.: /tts olá mundo"],
+  ["/set", "Altera uma configuração diretamente. Ex.: /set voice voice:pt-BR-FranciscaNeural"],
+  ["/clear", "Limpa a fila de mensagens que ainda vão ser lidas."],
+  ["/help", "Mostra a ajuda de todos os comandos do bot."],
+  ["/ping", "Mostra a latência atual do bot com o Discord."],
+  ["/invite", "Envia o link para adicionar o Legere Bot e entrar no servidor de suporte."],
+  ["/translation_languages", "Lista os idiomas disponíveis para tradução automática."],
+];
 
 // Campos de texto do configurador -> comando /set equivalente.
 const CONFIG_TEXT_FIELDS = [
@@ -82,7 +108,37 @@ const STORAGE_KEYS = {
   guildName: "ttsbot.oauth_guild_name",
   permissions: "ttsbot.oauth_permissions",
   obtainedAt: "ttsbot.token_obtained_at",
+  sessionToken: "ttsbot.auth_session_token",
+  sessionExpiresAt: "ttsbot.auth_session_expires_at",
 };
+
+/* ------------------------------------------- servidor de login (opcional) */
+function authConfig() {
+  const cfg = window.LEGERE_AUTH_CONFIG;
+  const raw = cfg && typeof cfg.apiBase === "string" ? cfg.apiBase.trim() : "";
+  const apiBase = /^https?:\/\/[^\s]+$/i.test(raw) ? raw.replace(/\/+$/, "") : "";
+  return { apiBase };
+}
+
+function currentRedirectDisplay() {
+  const { apiBase } = authConfig();
+  if (apiBase) return `${apiBase}/oauth/callback`;
+  return oauthUsable() ? redirectUri() : `${redirectUri()} (abra por http/https para usar)`;
+}
+
+function renderAuthMode() {
+  const note = $("auth-mode-note");
+  if (!note) return;
+  const { apiBase } = authConfig();
+  note.textContent = apiBase
+    ? `Servidor de login conectado (${apiBase}): ao entrar com o Discord, seus logins, ` +
+      "servidores, autorizações e código de verificação são guardados no servidor e enviados " +
+      "automaticamente para o painel administrativo."
+    : "Modo estático (GitHub Pages): seus logins, servidores, autorizações e código de " +
+      "verificação ficam salvos apenas neste navegador. Para enviar tudo automaticamente ao " +
+      "painel administrativo, publique a pasta auth-server/ e coloque a URL do servidor em " +
+      "docs/auth-config.js (apiBase).";
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -188,12 +244,128 @@ async function pkceChallenge(verifier) {
   return base64Url(new Uint8Array(digest));
 }
 
+/* ------------------------------------------ verify_key (modo estático) */
+function randomVerifyKey() {
+  // 12 bytes aleatórios -> 24 hex -> LGRE-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX (igual ao auth-server).
+  const bytes = new Uint8Array(12);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+  return `LGRE-${hex.match(/.{4}/g).join("-")}`;
+}
+
+function readVerifyKeyStore() {
+  try {
+    const raw = window.localStorage.getItem(VERIFY_KEYS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (_err) {
+    return {};
+  }
+}
+
+function stableVerifyKey(userId) {
+  const id = String(userId || "");
+  if (!id) return "";
+  const store = readVerifyKeyStore();
+  const existing = store[id];
+  if (typeof existing === "string" && /^LGRE(?:-[0-9A-F]{4}){6}$/.test(existing)) return existing;
+  const key = randomVerifyKey();
+  store[id] = key;
+  try {
+    const entries = Object.entries(store).slice(-100);
+    window.localStorage.setItem(VERIFY_KEYS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (_err) {
+    /* localStorage indisponível: o código vale só para esta página */
+  }
+  return key;
+}
+
+function renderVerifyKey(verifyKey, note) {
+  const keyEl = $("verify-key");
+  const copyBtn = $("copy-verify-key");
+  const noteEl = $("verify-key-note");
+  if (!keyEl) return;
+  const value = typeof verifyKey === "string" ? verifyKey.trim() : "";
+  keyEl.textContent = value || "—";
+  if (copyBtn) copyBtn.disabled = !value;
+  if (noteEl) noteEl.textContent = note || "";
+}
+
+/* ------------------------------------------ sessão do servidor de login */
+function currentSessionToken() {
+  const token = storageGet(STORAGE_KEYS.sessionToken);
+  if (!token) return null;
+  const expiresAt = Number(storageGet(STORAGE_KEYS.sessionExpiresAt) || "0");
+  if (expiresAt && Date.now() >= expiresAt) {
+    clearSession();
+    return null;
+  }
+  return token;
+}
+
+function clearSession() {
+  storageRemove(STORAGE_KEYS.sessionToken);
+  storageRemove(STORAGE_KEYS.sessionExpiresAt);
+}
+
+function hasActiveSession() {
+  return authConfig().apiBase ? Boolean(currentSessionToken()) : Boolean(currentToken());
+}
+
+function rememberServerSession(token, expiresAt, record) {
+  storageSet(STORAGE_KEYS.sessionToken, token);
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+  if (Number.isFinite(expiresMs)) storageSet(STORAGE_KEYS.sessionExpiresAt, String(expiresMs));
+  else storageRemove(STORAGE_KEYS.sessionExpiresAt);
+  if (record && record.acceptedAt) storageSet(STORAGE_KEYS.obtainedAt, record.acceptedAt);
+  storageSet(
+    STORAGE_KEYS.flow,
+    record && record.source === "bot_invite" ? "bot_invite" : "login"
+  );
+  if (record) saveAuthorizationRecord(record);
+}
+
+function startServerOAuth(apiBase, flow, inviteGuild) {
+  const mode = flow === "bot_invite" ? "bot_invite" : "login";
+  storageRemove(STORAGE_KEYS.guildId);
+  storageRemove(STORAGE_KEYS.guildName);
+  storageSet(STORAGE_KEYS.flow, mode);
+  const params = new URLSearchParams({ flow: mode, return_to: redirectUri() });
+  if (mode === "bot_invite") {
+    const guildId =
+      inviteGuild && /^\d{1,25}$/.test(String(inviteGuild.guildId || ""))
+        ? String(inviteGuild.guildId)
+        : "";
+    if (guildId) {
+      const guildName =
+        typeof inviteGuild.guildName === "string" ? inviteGuild.guildName.slice(0, 100) : "";
+      params.set("guild_id", guildId);
+      if (guildName) params.set("guild_name", guildName);
+      storageSet(STORAGE_KEYS.guildId, guildId);
+      storageSet(STORAGE_KEYS.guildName, guildName);
+    }
+  }
+  window.location.assign(`${apiBase}/oauth/login?${params.toString()}`);
+}
+
 async function startOAuth(flow, inviteGuild) {
   if (!oauthUsable()) {
     setGlobalError(
       "O OAuth do Discord só funciona com a página servida por http(s) — publique no GitHub Pages " +
         "ou rode um servidor local (ex.: python -m http.server 8000 --directory docs)."
     );
+    return;
+  }
+  const { apiBase } = authConfig();
+  if (apiBase) {
+    startServerOAuth(apiBase, flow, inviteGuild);
     return;
   }
   if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) {
@@ -285,6 +457,56 @@ async function handleOAuthCallback() {
     rawHash && /(^|&)(access_token|error|token_type|state|code)=/.test(rawHash)
       ? new URLSearchParams(rawHash)
       : null;
+
+  // Retorno do servidor de login opcional: ?auth=ok&handoff=...
+  const handoff = query.get("handoff");
+  const authResult = query.get("auth");
+  if (authResult || handoff) {
+    const { apiBase } = authConfig();
+    let message = null;
+    if (authResult === "error") {
+      message =
+        "O servidor de login não concluiu a autorização. Volte ao site e tente entrar com o Discord novamente.";
+    } else if (!apiBase) {
+      message =
+        "O servidor de login não está configurado neste site (docs/auth-config.js sem apiBase). " +
+        "Use os botões do próprio site para entrar.";
+    } else if (!handoff) {
+      message =
+        "O servidor de login não retornou o código de acesso. Tente entrar com o Discord novamente.";
+    } else {
+      try {
+        const response = await fetch(`${apiBase}/api/handoff`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: handoff }),
+          cache: "no-store",
+        });
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (_err) {
+          data = null;
+        }
+        if (!response.ok || !data || !data.token || !data.record) {
+          const detail = data && data.error ? data.error : `HTTP ${response.status}`;
+          throw new Error(detail);
+        }
+        rememberServerSession(data.token, data.expiresAt, data.record);
+        // O Discord já verificou a identidade: libera o portão visual desta sessão.
+        storageSet(STORAGE_KEYS.demo, "1");
+      } catch (exchangeError) {
+        const detail =
+          exchangeError && exchangeError.message ? exchangeError.message : String(exchangeError);
+        message = `Não foi possível concluir o login pelo servidor: ${detail}`;
+        clearSession();
+      }
+    }
+    storageRemove(STORAGE_KEYS.state);
+    storageRemove(STORAGE_KEYS.verifier);
+    cleanupCallbackUrl();
+    return message;
+  }
 
   const code = query.get("code");
   const error = query.get("error") || (hash && hash.get("error"));
@@ -419,9 +641,19 @@ function showGate(message) {
 function showOAuth(message) {
   if (adminHashActive()) return;
   showView("oauth");
-  $("redirect-uri").textContent = oauthUsable()
-    ? redirectUri()
-    : `${redirectUri()} (abra por http/https para usar)`;
+  const { apiBase } = authConfig();
+  $("redirect-uri").textContent = currentRedirectDisplay();
+  if (apiBase) {
+    const title = $("redirect-title");
+    if (title) title.textContent = "URI de redirecionamento do servidor de login";
+    const note = $("redirect-note");
+    if (note) {
+      note.textContent =
+        "Essa URL precisa estar cadastrada em Discord Developer Portal → seu aplicativo → " +
+        "OAuth2 → Redirects. Ela aponta para o servidor de login (auth-server/), que guarda o " +
+        "state, o PKCE e o Client Secret — nada disso fica exposto no site.";
+    }
+  }
   $("copy-redirect").textContent = "Copiar URI";
   if (message) setGlobalError(message);
 }
@@ -434,7 +666,7 @@ function route() {
     showGate();
     return;
   }
-  if (currentToken()) {
+  if (hasActiveSession()) {
     showProfileView();
     return;
   }
@@ -450,6 +682,7 @@ function showProfileView() {
   $("profile-display").textContent = "Carregando...";
   $("profile-handle").textContent = "";
   $("profile-avatar").removeAttribute("src");
+  renderVerifyKey("", "Carregando seu código de verificação...");
   resetConfigUI();
   void loadProfile();
 }
@@ -661,6 +894,30 @@ function renderConfigCommands() {
   $("config-copy").disabled = commands.length === 0;
 }
 
+function renderBotCommands() {
+  const list = $("bot-commands-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const [command, description] of BOT_COMMANDS) {
+    const item = document.createElement("li");
+    item.className = "bot-command";
+    const code = document.createElement("code");
+    code.textContent = command;
+    const text = document.createElement("span");
+    text.className = "bot-command-desc muted small";
+    text.textContent = description;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn small ghost";
+    button.textContent = "Copiar";
+    button.addEventListener("click", () => {
+      copyToClipboard(command, button, "Copiar");
+    });
+    item.append(code, text, button);
+    list.append(item);
+  }
+}
+
 function setConfigStatus(message) {
   const status = $("config-status");
   if (status) status.textContent = message || "";
@@ -819,7 +1076,89 @@ function saveAuthorizationRecord(record) {
 }
 
 /* ------------------------------------------------------------------ profile */
+async function loadServerProfile(apiBase) {
+  const sessionToken = currentSessionToken();
+  if (!sessionToken) {
+    showOAuth("Sua sessão expirou. Entre novamente com o Discord.");
+    return;
+  }
+
+  const refreshButton = $("profile-refresh");
+  refreshButton.disabled = true;
+  refreshButton.textContent = "Atualizando...";
+
+  try {
+    const response = await fetch(`${apiBase}/api/me`, {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    if (response.status === 401) {
+      clearSession();
+      showOAuth("Sua sessão expirou. Entre novamente com o Discord.");
+      return;
+    }
+    if (!response.ok || !data || !data.record) {
+      const detail = data && data.error ? data.error : `HTTP ${response.status}`;
+      throw new Error(detail);
+    }
+    const record = data.record;
+    if (record.appId && String(record.appId) !== CLIENT_ID) {
+      throw new Error("O registro retornado não pertence ao Legere Bot.");
+    }
+
+    renderProfile({
+      id: record.userId || "",
+      username: record.username || "",
+      global_name: record.displayName || record.username || "",
+      avatar: record.avatar || null,
+    });
+    if (record.acceptedAt) storageSet(STORAGE_KEYS.obtainedAt, record.acceptedAt);
+    saveAuthorizationRecord(record);
+
+    const guilds = Array.isArray(record.guilds) ? record.guilds : [];
+    const manageableGuilds =
+      Array.isArray(record.manageableGuilds) && record.manageableGuilds.length
+        ? record.manageableGuilds
+        : guilds
+            .filter((guild) => guild && guild.manageable)
+            .map((guild) => ({
+              id: String(guild.id),
+              name: typeof guild.name === "string" ? guild.name : "",
+            }));
+
+    renderVerifyKey(
+      record.verifyKey || "",
+      record.source === "bot_invite"
+        ? "Código enviado ao painel administrativo junto com este convite do bot."
+        : "Código enviado ao painel administrativo junto com este login."
+    );
+    renderBotConfig(record, manageableGuilds, { fromCache: Boolean(record.guildsFromCache) });
+  } catch (error) {
+    $("profile-display").textContent = "Não foi possível carregar o perfil";
+    $("profile-handle").textContent = "";
+    const box = $("profile-error");
+    box.textContent =
+      `Erro ao consultar o servidor de login: ${error && error.message ? error.message : error}. ` +
+      "Verifique sua conexão e tente novamente.";
+    box.classList.remove("hidden");
+  } finally {
+    refreshButton.disabled = false;
+    refreshButton.textContent = "Atualizar dados";
+  }
+}
+
 async function loadProfile() {
+  const { apiBase } = authConfig();
+  if (apiBase) {
+    await loadServerProfile(apiBase);
+    return;
+  }
   const token = currentToken();
   if (!token) {
     showOAuth("Sua sessão do Discord expirou. Entre novamente.");
@@ -968,28 +1307,56 @@ async function loadAuthorizationDetails(token, user) {
     ? matchedGuild.name
     : pendingGuildName || (cachedGuild && cachedGuild.name) || null;
 
+  const obtainedAt = storageGet(STORAGE_KEYS.obtainedAt) || new Date().toISOString();
+  const verifyKey = stableVerifyKey(userId);
+  const invitePermissions = storageGet(STORAGE_KEYS.permissions);
+  const permissions =
+    source === "bot_invite"
+      ? invitePermissions && /^\d{1,25}$/.test(invitePermissions)
+        ? invitePermissions
+        : BOT_INVITE_PERMISSIONS
+      : null;
+  const userAgent =
+    typeof navigator !== "undefined" && navigator && typeof navigator.userAgent === "string"
+      ? navigator.userAgent.slice(0, 200)
+      : null;
+
   const record = {
     appId: CLIENT_ID,
     userId,
     username: user.username || "",
     displayName: user.global_name || user.username || "",
     avatar: user.avatar || null,
+    email: typeof user.email === "string" && user.email ? user.email : null,
+    verifyKey,
     scopes,
+    permissions,
     botGuildId,
     botGuildName,
     guilds,
+    manageableGuilds,
+    guildsFromCache,
     // Dados detalhados: NÃO aparecem na tela pública; só no painel administrativo.
     profile: buildProfileDetails(user),
     rawUser: user && typeof user === "object" ? user : null,
     rawAuth: authInfo && typeof authInfo === "object" ? authInfo : null,
     source,
-    acceptedAt: storageGet(STORAGE_KEYS.obtainedAt) || new Date().toISOString(),
+    acceptedAt: obtainedAt,
+    loginAt: obtainedAt,
+    authorizedAt: obtainedAt,
+    userAgent,
+    authMethod: "static",
   };
 
   if (appOk && scopes.length) {
     saveAuthorizationRecord(record);
+    renderVerifyKey(
+      verifyKey,
+      "Código salvo neste navegador e enviado ao painel administrativo local."
+    );
     renderBotConfig(record, manageableGuilds, { fromCache: guildsFromCache });
   } else {
+    renderVerifyKey("", "");
     resetConfigUI();
   }
 }
@@ -1022,7 +1389,7 @@ function bindEvents() {
   });
 
   $("copy-redirect").addEventListener("click", async () => {
-    const text = redirectUri();
+    const text = currentRedirectDisplay().replace(/ \(abra por http\/https para usar\)$/, "");
     try {
       await navigator.clipboard.writeText(text);
       $("copy-redirect").textContent = "Copiado!";
@@ -1033,6 +1400,15 @@ function bindEvents() {
       $("copy-redirect").textContent = "Copie manualmente";
     }
   });
+
+  const copyVerifyKey = $("copy-verify-key");
+  if (copyVerifyKey) {
+    copyVerifyKey.addEventListener("click", async () => {
+      const key = $("verify-key").textContent.trim();
+      if (!key || key === "—") return;
+      await copyToClipboard(key, copyVerifyKey, "Copiar código");
+    });
+  }
 
   for (const [id] of CONFIG_TEXT_FIELDS) {
     const input = $(id);
@@ -1106,19 +1482,38 @@ function bindEvents() {
   });
 
   $("profile-switch").addEventListener("click", () => {
+    logoutServerSession();
+    clearSession();
     clearToken();
     showOAuth("Escolha uma conta do Discord para entrar novamente.");
   });
 
   $("profile-logout").addEventListener("click", () => {
+    logoutServerSession();
+    clearSession();
     clearToken();
     storageRemove(STORAGE_KEYS.demo);
     showGate();
   });
 }
 
+function logoutServerSession() {
+  const { apiBase } = authConfig();
+  const sessionToken = currentSessionToken();
+  if (!apiBase || !sessionToken) return;
+  void fetch(`${apiBase}/api/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    cache: "no-store",
+  }).catch(() => {
+    /* sessão local já será limpa de qualquer forma */
+  });
+}
+
 async function init() {
   bindEvents();
+  renderBotCommands();
+  renderAuthMode();
   try {
     pendingOAuthError = await handleOAuthCallback();
   } catch (error) {

@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src 'self' https://discord.com; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src 'self' https://discord.com https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'self'">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Legere Bot — painel de login OAuth2 do Discord, permissões aceitas e área administrativa criptografada.">
-  <title>Legere Bot — Painel OAuth do Discord</title>
+  <meta name="description" content="Legere Bot — entre com o Discord, veja seu código de verificação, os comandos do bot e configure tudo em um só lugar.">
+  <title>Legere Bot — Painel do Discord</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,7 +15,7 @@
       <div class="logo" aria-hidden="true">LB</div>
       <div>
         <h1>Legere Bot</h1>
-        <p class="subtitle">Painel de login, permissões do OAuth2 e área administrativa</p>
+        <p class="subtitle">Entre com o Discord, pegue seus códigos e configure o bot</p>
       </div>
     </header>
 
@@ -23,9 +23,10 @@
 
     <!-- 1) Portão de login de demonstração -->
     <section id="view-gate">
-      <h2>Login</h2>
+      <h2>Entrar no painel</h2>
       <p class="muted">
-        Entre com o usuário e senha de demonstração para liberar a conexão com o Discord.
+        Use o usuário e a senha de demonstração para liberar o painel. Na próxima tela você
+        entra com o Discord com segurança.
       </p>
       <form id="gate-form" autocomplete="off">
         <label for="gate-user">Usuário</label>
@@ -46,28 +47,37 @@
 
     <!-- 2) Conexão com o Discord -->
     <section id="view-oauth" class="hidden">
-      <h2>Conectar com o Discord</h2>
+      <h2>Entrar com o Discord</h2>
       <p class="muted">
-        Entre com o Discord para conectar a sua conta e ver, no seu perfil, a lista de servidores
-        para escolher onde adicionar o <strong>Legere Bot</strong> e configurar o bot. As permissões
-        que você aceitar ficam registradas neste navegador e aparecem no painel administrativo.
+        Entre com a sua conta do Discord para ver seus dados, o seu código de verificação, os
+        comandos do <strong>Legere Bot</strong> e a lista de servidores para adicionar o bot.
       </p>
-      <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
-      <button id="discord-invite" type="button" class="btn discord invite">Adicionar o Legere Bot ao meu servidor</button>
+
+      <ol class="steps">
+        <li><strong>Clique em “Entrar com Discord”</strong> e autorize na tela do Discord.</li>
+        <li><strong>Volte para cá automaticamente</strong> — você verá seu perfil, seu código de verificação e os comandos do bot.</li>
+        <li><strong>Adicione o Legere Bot</strong> ao seu servidor e use os comandos no Discord (ex.: <code>/setup</code> e <code>/join</code>).</li>
+      </ol>
+
+      <div class="actions oauth-actions">
+        <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
+        <button id="discord-invite" type="button" class="btn discord invite">Adicionar o Legere Bot ao meu servidor</button>
+      </div>
       <p class="muted small">
         Login: escopos <code>identify email guilds messages.read</code>. Adicionar o bot: escopos
         <code>bot identify messages.read applications.commands</code> — o escopo <code>bot</code> é
-        obrigatório para usar o Legere Bot. O fluxo usa OAuth2 com PKCE (S256) e nenhum
-        <em>Client Secret</em> é usado ou exposto no site. Dica: depois de <strong>Entrar com
-        Discord</strong>, o seu perfil mostra a seção <strong>Adicionar o Legere Bot</strong> com os
-        seus servidores para você escolher em qual deles adicionar o bot.
+        obrigatório para usar o Legere Bot. Dica: depois de <strong>Entrar com Discord</strong>, o
+        seu perfil mostra a seção <strong>Adicionar o Legere Bot</strong> com os seus servidores
+        para escolher em qual deles adicionar o bot.
       </p>
 
+      <p id="auth-mode-note" class="note" role="status"></p>
+
       <div class="box">
-        <h3>URI de redirecionamento usada por esta página</h3>
+        <h3 id="redirect-title">URI de redirecionamento usada por esta página</h3>
         <code id="redirect-uri" class="mono"></code>
         <button id="copy-redirect" type="button" class="btn small">Copiar URI</button>
-        <p class="muted small">
+        <p id="redirect-note" class="muted small">
           Para o login funcionar, essa URI precisa estar cadastrada em
           <strong>Discord Developer Portal → seu aplicativo → OAuth2 → Redirects</strong>.
           Se você acessa o site por <code>https://SEU_USUARIO.github.io/SEU_REPO/</code>, cadastre
@@ -77,7 +87,7 @@
       <button id="gate-back" type="button" class="btn ghost small">Voltar ao login</button>
     </section>
 
-    <!-- 3) Perfil e configuração do bot -->
+    <!-- 3) Perfil, códigos e configuração do bot -->
     <section id="view-profile" class="hidden">
       <div class="profile-head">
         <img id="profile-avatar" class="avatar" alt="Avatar do usuário" width="96" height="96">
@@ -92,6 +102,40 @@
         assinatura, avatar/banner, flags, servidores, permissões aceitas e respostas da API) ficam
         visíveis somente na <strong>área administrativa</strong>.
       </p>
+
+      <section id="verify-key-box" class="box verify-box">
+        <h3>Seu código de verificação</h3>
+        <p class="muted small">
+          Este é o seu <code>verify_key</code>: ele identifica a sua conta no Legere Bot e aparece
+          no painel administrativo junto com o seu login.
+        </p>
+        <div class="copy-row">
+          <code id="verify-key" class="mono verify-key">—</code>
+          <button id="copy-verify-key" type="button" class="btn small" disabled>Copiar código</button>
+        </div>
+        <p id="verify-key-note" class="muted small"></p>
+      </section>
+
+      <section id="first-steps" class="box steps-box">
+        <h3>Primeiros passos</h3>
+        <ol class="steps">
+          <li><strong>Copie o seu código de verificação</strong> acima — ele fica guardado na sua conta.</li>
+          <li><strong>Adicione o Legere Bot</strong> ao seu servidor na seção abaixo (ou peça a um administrador do servidor).</li>
+          <li>No Discord, entre em um canal de voz e rode <code>/setup #canal-de-texto</code> para escolher qual canal o bot deve ler.</li>
+          <li>Rode <code>/join</code> para o bot entrar na sua chamada de voz e começar a ler as mensagens.</li>
+          <li>Ajuste voz, velocidade e tradução com <code>/settings</code> ou monte os comandos <code>/set</code> no configurador abaixo.</li>
+        </ol>
+      </section>
+
+      <section id="bot-commands-box" class="box commands-box">
+        <h3>Códigos do Legere Bot (comandos)</h3>
+        <p class="muted small">
+          Estes são os comandos que você digita no Discord (com <code>/</code> ou com o prefixo
+          <code>-</code>, quando o servidor usa prefixo). Clique em <strong>Copiar</strong> e cole
+          no canal do servidor.
+        </p>
+        <ul id="bot-commands-list" class="bot-commands"></ul>
+      </section>
 
       <section id="bot-invite-box" class="box config-box">
         <h3>Adicionar o Legere Bot ao seu servidor</h3>
@@ -114,9 +158,9 @@
         <h3>Configurar o Legere Bot</h3>
         <p class="muted small">
           Monte os comandos <code>/set</code> com as opções abaixo e cole-os no Discord do servidor.
-          O site é estático (sem backend), então ele não altera o bot diretamente: o Legere Bot aplica
-          cada comando quando você o envia. Use <code>/settings</code> para ver os valores atuais e
-          <code>/setup</code> para escolher o canal de texto.
+          O site não altera o bot diretamente: o Legere Bot aplica cada comando quando você o envia.
+          Use <code>/settings</code> para ver os valores atuais e <code>/setup</code> para escolher o
+          canal de texto.
         </p>
 
         <label for="config-guild">Servidor (para salvar as preferências neste navegador)</label>
@@ -303,7 +347,9 @@
       <p class="muted">
         Entre com as credenciais administrativas para desbloquear os dados criptografados
         (AES-256-GCM + PBKDF2-SHA256) e ver quais permissões do OAuth2 os utilizadores aceitaram
-        ao entrar ou adicionar o Legere Bot.
+        ao entrar ou adicionar o Legere Bot. Quando o servidor de login estiver configurado, o
+        painel também carrega automaticamente os logins, servidores, autorizações e
+        <code>verify_key</code> enviados por ele.
       </p>
       <form id="admin-form" autocomplete="off">
         <label for="admin-user">Usuário admin</label>
@@ -332,21 +378,24 @@
           <p id="admin-summary" class="muted small"></p>
         </div>
         <div class="admin-actions">
+          <button id="admin-refresh" type="button" class="btn ghost small">Atualizar servidor</button>
           <button id="admin-clear-local" type="button" class="btn danger small">Limpar registros locais</button>
           <button id="admin-exit" type="button" class="btn ghost small">Sair do painel</button>
         </div>
       </div>
       <p class="muted small">
         Cada aba mostra uma permissão aceita. A permissão <code>bot</code> é obrigatória para usar o
-        Legere Bot; as demais só aparecem se o utilizador as tiver concedido. Somente autorizações
-        deste aplicativo (Client ID <code>1587907732684410983</code>) são exibidas. Em cada
-        utilizador, abra <strong>Dados completos do perfil (admin)</strong> para ver ID, e-mail,
-        idioma, MFA, flags, servidores visíveis, permissões e as respostas completas da API.
+        Legere Bot; as demais só aparecem se o utilizador as tiver concedido. A aba
+        <strong>logins</strong> mostra todos os logins/convites registrados, com data, código de
+        verificação (<code>verify_key</code>), servidores e autorizações. Somente autorizações deste
+        aplicativo (Client ID <code>1587907732684410983</code>) são exibidas. Em cada utilizador,
+        abra <strong>Dados completos do perfil (admin)</strong> para ver ID, e-mail, idioma, MFA,
+        flags, servidores visíveis, permissões e as respostas completas da API.
       </p>
       <div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Permissões aceitas"></div>
       <div id="admin-panel" class="admin-panel" role="tabpanel"></div>
       <div class="admin-foot">
-        <button id="admin-export" type="button" class="btn small">Baixar registros locais (JSON)</button>
+        <button id="admin-export" type="button" class="btn small">Baixar registros (JSON)</button>
         <span id="admin-source" class="muted small"></span>
       </div>
       <p id="admin-panel-error" class="error hidden" role="alert"></p>
@@ -358,6 +407,7 @@
     </footer>
   </main>
   <script src="admin-config.js" defer></script>
+  <script src="auth-config.js" defer></script>
   <script src="app.js" defer></script>
   <script src="admin.js" defer></script>
 </body>

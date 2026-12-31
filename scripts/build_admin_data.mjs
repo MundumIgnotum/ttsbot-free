@@ -16,8 +16,11 @@
  *
  * Entrada (--input, opcional): JSON no formato exportado pelo painel admin
  *   { "records": [ ... ] }  ou uma lista [ ... ]
- * Os registros são normalizados e apenas autorizações do aplicativo Legere Bot
- * (Client ID 1587907732684410983) são aceitas.
+ * Também aceita a resposta de GET /api/admin/records do servidor de login
+ * (auth-server/), que tem o formato { application, records, users }.
+ * Os registros são normalizados (incluindo verify_key, login, servidores,
+ * autorizações, permissões e User-Agent) e apenas autorizações do aplicativo
+ * Legere Bot (Client ID 1587907732684410983) são aceitas.
  *
  * Sem --input, o blob é gerado com a lista de registros vazia.
  *
@@ -124,6 +127,19 @@ function normalizeProfile(raw) {
   return Object.values(profile).some((value) => value !== null) ? profile : null;
 }
 
+function normalizeDate(value) {
+  if (typeof value !== "string" || !value) return "";
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? "" : new Date(parsed).toISOString();
+}
+
+function normalizeVerifyKey(raw) {
+  const value = raw && (raw.verifyKey ?? raw.verify_key);
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim().toUpperCase();
+  return /^[A-Z0-9][A-Z0-9-]{4,63}$/.test(cleaned) ? cleaned : null;
+}
+
 function normalizeRecord(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.appId && String(raw.appId) !== CLIENT_ID) return null;
@@ -156,29 +172,47 @@ function normalizeRecord(raw) {
     }
   }
 
-  const parsedDate = typeof raw.acceptedAt === "string" ? Date.parse(raw.acceptedAt) : NaN;
-  const acceptedAt = Number.isNaN(parsedDate) ? "" : new Date(parsedDate).toISOString();
+  const acceptedAt = normalizeDate(raw.acceptedAt) || normalizeDate(raw.loginAt);
+  const loginAt = normalizeDate(raw.loginAt) || acceptedAt;
   const username = typeof raw.username === "string" ? raw.username : "";
   const displayName =
     typeof raw.displayName === "string" && raw.displayName ? raw.displayName : username;
+  const permissionsRaw =
+    typeof raw.permissions === "number" && Number.isFinite(raw.permissions)
+      ? String(Math.trunc(raw.permissions))
+      : typeof raw.permissions === "string"
+        ? raw.permissions.trim()
+        : "";
+  const recordId =
+    typeof raw.id === "string" && /^[A-Za-z0-9-]{8,64}$/.test(raw.id) ? raw.id : null;
 
   return {
+    id: recordId,
     appId: CLIENT_ID,
     userId,
     username,
     displayName,
     avatar: typeof raw.avatar === "string" && raw.avatar ? raw.avatar : null,
+    email: profileString(raw.email),
+    verifyKey: normalizeVerifyKey(raw),
     scopes: Array.from(scopes).sort(),
+    permissions: /^\d{1,25}$/.test(permissionsRaw) ? permissionsRaw : null,
     botGuildId,
     botGuildName:
       typeof raw.botGuildName === "string" && raw.botGuildName ? raw.botGuildName : null,
     guilds: guilds.slice(0, 200),
+    guildsFromCache: typeof raw.guildsFromCache === "boolean" ? raw.guildsFromCache : null,
     // Dados detalhados do perfil: só aparecem no painel administrativo.
     profile: normalizeProfile(raw),
     rawUser: plainObject(raw.rawUser),
     rawAuth: plainObject(raw.rawAuth),
     source,
     acceptedAt,
+    loginAt,
+    authorizedAt: normalizeDate(raw.authorizedAt) || acceptedAt,
+    userAgent:
+      typeof raw.userAgent === "string" && raw.userAgent ? raw.userAgent.slice(0, 200) : null,
+    authMethod: raw.authMethod === "server" || raw.authMethod === "static" ? raw.authMethod : null,
   };
 }
 
@@ -187,7 +221,8 @@ function loadRecords(inputPath) {
 
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(inputPath, "utf8"));
+    // Remove BOM (arquivos salvos pelo PowerShell 5.1 com -Encoding utf8).
+    parsed = JSON.parse(readFileSync(inputPath, "utf8").replace(/^\uFEFF/, ""));
   } catch (error) {
     throw new Error(`Nao foi possivel ler o JSON de entrada (${inputPath}): ${error.message}`);
   }
@@ -218,7 +253,13 @@ function loadRecords(inputPath) {
       skipped += 1;
       continue;
     }
-    const key = [record.userId, record.source, record.botGuildId || "", record.acceptedAt].join("|");
+    const key = [
+      record.userId,
+      record.source,
+      record.botGuildId || "",
+      record.acceptedAt,
+      record.id || "",
+    ].join("|");
     seen.set(key, record);
   }
   return { records: Array.from(seen.values()), skipped, note: inputPath };

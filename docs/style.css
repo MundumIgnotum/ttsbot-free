@@ -602,3 +602,98 @@ form .btn { margin-top: 16px; }
 .admin-details .raw { margin: 8px 0 0; }
 .admin-details .raw pre { max-height: 220px; }
 .guild-chips { max-height: 170px; overflow: auto; }
+
+/* --------------------------------------- area do utilizador: passos e codigos */
+.steps {
+  margin: 8px 0 16px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  color: #d5dcf0;
+}
+.steps li strong { color: var(--text); }
+.steps-box h3, .verify-box h3, .commands-box h3 { margin-top: 0; }
+
+.oauth-actions { margin: 4px 0 12px; }
+.oauth-actions .btn { margin-top: 0; }
+
+.copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 6px;
+}
+.verify-key {
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #0f1320;
+  border: 1px solid var(--border);
+  color: #c3caff;
+}
+.copy-row .btn { margin-top: 0; flex-shrink: 0; }
+
+.bot-commands {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bot-command {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  background: #0f1320;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.bot-command code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  color: #c3caff;
+  white-space: nowrap;
+}
+.bot-command-desc { overflow-wrap: anywhere; }
+.bot-command .btn { margin-top: 0; flex-shrink: 0; }
+@media (max-width: 520px) {
+  .bot-command { grid-template-columns: 1fr auto; }
+  .bot-command-desc { grid-column: 1 / -1; }
+}
+
+/* --------------------------------------- admin: logins e verify_key */
+.tab.tab-logins .tab-tag { color: var(--yellow); }
+.admin-col-full { width: 100%; }
+.login-card .entity-head { flex-wrap: wrap; }
+.login-badge {
+  margin-left: auto;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #c3caff;
+  border-color: rgba(88, 101, 242, 0.5);
+  background: rgba(88, 101, 242, 0.16);
+}
+.login-badge.invite {
+  color: #9ff5bb;
+  border-color: rgba(87, 242, 135, 0.45);
+  background: rgba(87, 242, 135, 0.12);
+}
+.login-card .admin-fields {
+  margin: 8px 0 0;
+  grid-template-columns: minmax(130px, 32%) 1fr;
+}
+.login-card .admin-fields dt,
+.login-card .admin-fields dd { padding: 6px 9px; font-size: 12.5px; }
+.verify-line {
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  color: #c3caff;
+  overflow-wrap: anywhere;
+}

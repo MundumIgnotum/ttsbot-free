@@ -1,0 +1,14 @@
+{
+  "name": "legere-auth-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Servidor de login OAuth2 do Legere Bot (state + PKCE + client_secret no servidor) com envio automatico dos registros ao painel admin.",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
