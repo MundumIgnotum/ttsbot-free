@@ -205,9 +205,10 @@ Passos:
 4. **Perfil público mínimo:** com o token (modo estático), o site chama `GET /oauth2/@me` (fonte da verdade para os escopos realmente concedidos e
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
    `GET /users/@me/guilds` (servidores). No modo servidor, o perfil vem de `GET /api/me`. No perfil público aparecem somente o
-   **avatar**, o **nome de exibição**, o **`@usuário`**, um aviso de privacidade, o **código de verificação (`verify_key`)** com
-   botão **Copiar código**, os **Primeiros passos**, os **Códigos do Legere Bot (comandos)** com botão Copiar em cada comando,
-   o **convite do bot com a escolha do servidor** e o **configurador do bot**. ID, nome de usuário, discriminador, e-mail,
+   **avatar**, o **nome de exibição**, o **`@usuário`**, o **convite do bot com a escolha do servidor** (primeiro item da aba
+   **Bot e voz**), o **configurador de voz e preferências**, os **Primeiros passos no Discord**, o **código de verificação
+   (`verify_key`)** com botão **Copiar código** e os **Comandos do Legere Bot** com botão Copiar em cada comando; as opções de
+   administrador e os comandos `/set` gerados ficam na aba **Avançados**. ID, nome de usuário, discriminador, e-mail,
    verificação de e-mail, idioma, MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões
    aceitas, servidores visíveis e as respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem na tela pública**: ficam
    guardados no registro (local e/ou no servidor de login) e são exibidos somente na **área administrativa**.
@@ -226,33 +227,55 @@ Passos:
 
 ### Perfil público, convite do bot e configurador
 
-Depois de entrar com o Discord, o perfil mostra o essencial da conta e as seções abaixo:
+Depois de entrar com o Discord, o perfil mostra o essencial da conta e duas abas: **Bot e voz** (padrão) e **Avançados**
+(seletor com `#profile-tab-main`/`#profile-tab-advanced`; a aba Avançados fica oculta por padrão e é restaurada para a aba
+principal a cada nova visita ao perfil).
 
+Na aba **Bot e voz**, nesta ordem:
+
+- **1. Adicionar o Legere Bot ao seu servidor** (primeiro item, em destaque): o seletor **“Servidor onde adicionar o bot”**
+  lista os servidores em que o utilizador pode adicionar o bot (proprietário, **Administrador** ou **Gerenciar Servidor**). Ao
+  escolher um servidor e clicar em **Adicionar o Legere Bot**, o site inicia o fluxo `bot_invite` com `guild_id=<servidor>` e
+  `disable_guild_select=true`, então o Discord já abre com aquele servidor selecionado. A opção **“Escolher o servidor no
+  Discord”** mantém o comportamento anterior (o Discord mostra o seletor de servidor). O nome do servidor escolhido é guardado
+  em `sessionStorage` (`ttsbot.oauth_guild_name`) antes do redirecionamento e usado em `botGuildName` no registro/admin, já que
+  o convite não pede o escopo `guilds`. Como o token retornado pelo convite também não tem `guilds`, o seletor de convite e o
+  configurador reutilizam a última lista de servidores gerenciáveis salva neste navegador em `legere.guilds.v1` (atualizada a
+  cada login com o escopo `guilds`) enquanto não houver uma consulta nova. O botão **“Adicionar o Legere Bot ao meu servidor”**
+  da tela “Adicionar o bot e entrar com o Discord” (primeiro botão dessa tela, antes de **Entrar com Discord**) continua
+  disponível para quem ainda não entrou (nesse caso, o Discord pede para escolher o servidor).
+- **2. Sua voz e preferências:** o configurador de modo de voz, idioma/voz, velocidade, tom, volume e apelido (catálogo em
+  `docs/voices-data.js`) com os botões **Aplicar pelo site** e **Salvar neste navegador**, logo no começo da página.
+- **Primeiros passos no Discord:** lista numerada curta (`/join`, `/setup`, `/tts` e ajustes) para quem está chegando agora.
 - **Seu código de verificação:** exibe o `verify_key` do utilizador com o botão **Copiar código** e uma nota explicando onde
   ele fica guardado (no navegador, no modo estático, ou no servidor de login e no painel admin).
-- **Primeiros passos:** lista numerada (copiar o código, adicionar o bot, `/setup`, `/join`, `/settings` ou `/set`) para
-  quem está chegando agora.
-- **Códigos do Legere Bot (comandos):** lista de 12 comandos com descrição e botão **Copiar** em cada um: `/join`, `/leave`,
-  `/setup`, `/settings`, `/voices`, `/tts`, `/set`, `/clear`, `/help`, `/ping`, `/invite` e `/translation_languages`.
-- **Adicionar o Legere Bot ao seu servidor:** o seletor **“Servidor onde adicionar o bot”** lista os servidores em que o
-  utilizador pode adicionar o bot (proprietário, **Administrador** ou **Gerenciar Servidor**). Ao escolher um servidor e clicar
-  em **Adicionar o Legere Bot**, o site inicia o fluxo `bot_invite` com `guild_id=<servidor>` e `disable_guild_select=true`,
-  então o Discord já abre com aquele servidor selecionado. A opção **“Escolher o servidor no Discord”** mantém o comportamento
-  anterior (o Discord mostra o seletor de servidor). O nome do servidor escolhido é guardado em `sessionStorage`
-  (`ttsbot.oauth_guild_name`) antes do redirecionamento e usado em `botGuildName` no registro/admin, já que o convite não pede o
-  escopo `guilds`. Como o token retornado pelo convite também não tem `guilds`, o seletor de convite e o configurador reutilizam
-  a última lista de servidores gerenciáveis salva neste navegador em `legere.guilds.v1` (atualizada a cada login com o escopo
-  `guilds`) enquanto não houver uma consulta nova. O botão **“Adicionar o Legere Bot ao meu servidor”** da tela “Conectar com
-  o Discord” continua disponível para quem ainda não entrou (nesse caso, o Discord pede para escolher o servidor).
+- **Comandos do Legere Bot:** lista de 12 comandos (dentro do bloco recolhível “Ver a lista de comandos”) com descrição e botão
+  **Copiar** em cada um: `/join`, `/leave`, `/setup`, `/settings`, `/voices`, `/tts`, `/set`, `/clear`, `/help`, `/ping`,
+  `/invite` e `/translation_languages`.
 
-O configurador **“Configurar o Legere Bot”**, logo abaixo, permite escolher modo de voz, idioma/voz, velocidade, tom, volume e
-demais opções em selects e sliders (catálogo em `docs/voices-data.js`) e oferece **dois caminhos**:
+Na aba **Avançados** ficam as opções que o utilizador comum não precisa usar:
+
+- **Usar comandos `/set` no Discord:** seletor **“Servidor (para salvar as preferências neste navegador)”**, botão **Limpar
+  preferências**, lista **Comandos gerados** e botão **Copiar todos os comandos**.
+- **Configurações do servidor (pedem permissão de administrador):** bloco recolhível (`#config-server-settings`) com prefixo,
+  prefixo obrigatório, modo/voz padrão do servidor, `autojoin`, `xsaid`, `botignore`, `require_voice`, `audience_ignore`,
+  `text_in_voice`, `skip_emoji`, `translation`, `translation_lang`, `msg_length`, `char_limit`, `queue_limit` e
+  `repeated_characters`.
+- **Nota de privacidade:** aviso de que os dados detalhados do perfil ficam somente na área administrativa.
+
+Na tela “Adicionar o bot e entrar com o Discord”, a URI de redirecionamento e a explicação dos escopos ficam no bloco
+recolhível **Avançados (URI de redirecionamento e escopos)**; os botões principais são **Adicionar o Legere Bot ao meu
+servidor** (verde, primeiro) e **Entrar com Discord**.
+
+O configurador **“Sua voz e preferências”** permite escolher modo de voz, idioma/voz, velocidade, tom, volume e demais opções
+em selects e sliders (catálogo em `docs/voices-data.js`) e oferece **dois caminhos**:
 
 1. **Aplicar pelo site** — quando o servidor de login está conectado (`docs/auth-config.js` com `apiBase`) e o utilizador entrou
    com o Discord. O site envia `PUT /api/me/preferences` ao `auth-server/`, que guarda as preferências pessoais do utilizador; o
    Legere Bot as busca em `GET /api/bot/preferences` em até ~20 segundos (veja [Servidor de login opcional](#servidor-de-login-opcional-auth-server)).
 2. **Comandos `/set`** — em qualquer modo (inclusive no site estático, sem backend), o configurador continua montando comandos
-   `/set` prontos para colar no canal do Discord do servidor.
+   `/set` prontos para colar no canal do Discord do servidor, exibidos na aba **Avançados** (seção **Usar comandos `/set` no
+   Discord**).
 
 Detalhes:
 
@@ -292,8 +315,8 @@ Detalhes:
   **Copiar todos os comandos**.
 - **Preferências locais:** os campos preenchidos podem ser salvos no `localStorage` (`legere.botconfig.v1`), separados por
   `${userId}|${guildId || "global"}`, junto com o mapa `config-presets` (presets por modo) e as chaves planas do modo em edição
-  (compatibilidade). Trocar o servidor no seletor carrega as preferências salvas daquele contexto e **Limpar preferências** remove
-  apenas as do contexto atual.
+  (compatibilidade). Na aba **Avançados**, trocar o servidor no seletor carrega as preferências salvas daquele contexto e
+  **Limpar preferências** remove apenas as do contexto atual.
 - **Limite honesto:** no modo estático o site não tem backend e **não altera o banco de dados do bot diretamente** — só gera os
   comandos `/set`, que o Legere Bot aplica quando o utilizador os envia no Discord (por isso as opções de servidor exigem permissão
   de Administrador/Gerenciar Servidor). Com o servidor de login conectado e `AUTH_SERVER_URL`/`BOT_SYNC_SECRET` no bot, o botão

@@ -705,6 +705,57 @@ form .btn { margin-top: 16px; }
   .bot-command-desc { grid-column: 1 / -1; }
 }
 
+/* --------------------------------------- painel do utilizador: abas e destaques */
+.user-tabs { margin-top: 4px; margin-bottom: 14px; }
+
+.box-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+
+.config-box .box-title code { font-size: 13px; color: #c3caff; }
+
+.invite-first {
+  border-color: rgba(88, 101, 242, 0.55);
+  background: linear-gradient(180deg, rgba(88, 101, 242, 0.16), rgba(22, 26, 38, 0.92));
+  margin-top: 4px;
+}
+
+.invite-first .config-actions .btn.primary {
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 15px;
+}
+
+details.advanced-details {
+  margin: 16px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(13, 15, 23, 0.35);
+}
+
+details.advanced-details > summary,
+details.commands-details > summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+details.advanced-details > .box { margin: 12px 0 2px; }
+
+details.commands-details { margin-top: 4px; }
+details.commands-details > summary { color: #aab4ff; }
+
+.oauth-actions { flex-direction: column; }
+.oauth-actions .btn.discord { margin: 0; width: 100%; }
+
+.profile-actions { margin-top: 14px; }
+
 /* --------------------------------------- admin: logins e verify_key */
 .tab.tab-logins .tab-tag { color: var(--yellow); }
 .admin-col-full { width: 100%; }

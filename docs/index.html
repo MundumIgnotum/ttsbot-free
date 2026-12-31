@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.discordapp.com data:; connect-src 'self' https://discord.com https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'self'">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Legere Bot — entre com o Discord, veja seu código de verificação, os comandos do bot e configure tudo em um só lugar.">
+  <meta name="description" content="Legere Bot — adicione o bot ao seu servidor, entre com o Discord, veja seu código de verificação, os comandos e configure voz e preferências em um só lugar.">
   <title>Legere Bot — Painel do Discord</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -15,7 +15,7 @@
       <div class="logo" aria-hidden="true">LB</div>
       <div>
         <h1>Legere Bot</h1>
-        <p class="subtitle">Entre com o Discord, pegue seus códigos e configure o bot</p>
+        <p class="subtitle">Adicione o bot ao seu servidor, entre com o Discord e escolha sua voz em poucos cliques</p>
       </div>
     </header>
 
@@ -47,43 +47,47 @@
 
     <!-- 2) Conexão com o Discord -->
     <section id="view-oauth" class="hidden">
-      <h2>Entrar com o Discord</h2>
+      <h2>Adicionar o bot e entrar com o Discord</h2>
       <p class="muted">
-        Entre com a sua conta do Discord para ver seus dados, o seu código de verificação, os
-        comandos do <strong>Legere Bot</strong> e a lista de servidores para adicionar o bot.
+        Comece adicionando o <strong>Legere Bot</strong> ao seu servidor. Depois, entre com o
+        Discord para ver seus códigos e comandos e escolher a voz do bot.
       </p>
 
       <ol class="steps">
-        <li><strong>Clique em “Entrar com Discord”</strong> e autorize na tela do Discord.</li>
-        <li><strong>Volte para cá automaticamente</strong> — você verá seu perfil, seu código de verificação e os comandos do bot.</li>
-        <li><strong>Adicione o Legere Bot</strong> ao seu servidor e use os comandos no Discord (ex.: <code>/setup</code> e <code>/join</code>).</li>
+        <li><strong>Adicione o Legere Bot</strong> ao seu servidor (botão verde abaixo).</li>
+        <li><strong>Entre com o Discord</strong> para abrir o seu painel e salvar suas preferências de voz.</li>
+        <li>No Discord, rode <code>/setup #canal-de-texto</code> e <code>/join</code> em um canal de voz.</li>
       </ol>
 
       <div class="actions oauth-actions">
-        <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
         <button id="discord-invite" type="button" class="btn discord invite">Adicionar o Legere Bot ao meu servidor</button>
+        <button id="discord-login" type="button" class="btn discord">Entrar com Discord</button>
       </div>
-      <p class="muted small">
-        Login: escopos <code>identify email guilds messages.read</code>. Adicionar o bot: escopos
-        <code>bot identify messages.read applications.commands</code> — o escopo <code>bot</code> é
-        obrigatório para usar o Legere Bot. Dica: depois de <strong>Entrar com Discord</strong>, o
-        seu perfil mostra a seção <strong>Adicionar o Legere Bot</strong> com os seus servidores
-        para escolher em qual deles adicionar o bot.
-      </p>
 
       <p id="auth-mode-note" class="note" role="status"></p>
 
-      <div class="box">
-        <h3 id="redirect-title">URI de redirecionamento usada por esta página</h3>
-        <code id="redirect-uri" class="mono"></code>
-        <button id="copy-redirect" type="button" class="btn small">Copiar URI</button>
-        <p id="redirect-note" class="muted small">
-          Para o login funcionar, essa URI precisa estar cadastrada em
-          <strong>Discord Developer Portal → seu aplicativo → OAuth2 → Redirects</strong>.
-          Se você acessa o site por <code>https://SEU_USUARIO.github.io/SEU_REPO/</code>, cadastre
-          exatamente essa URL (com a barra no final).
-        </p>
-      </div>
+      <details id="oauth-advanced" class="advanced-details">
+        <summary>Avançados (URI de redirecionamento e escopos)</summary>
+        <div class="box">
+          <h3 id="redirect-title">URI de redirecionamento usada por esta página</h3>
+          <code id="redirect-uri" class="mono"></code>
+          <button id="copy-redirect" type="button" class="btn small">Copiar URI</button>
+          <p id="redirect-note" class="muted small">
+            Para o login funcionar, essa URI precisa estar cadastrada em
+            <strong>Discord Developer Portal → seu aplicativo → OAuth2 → Redirects</strong>.
+            Se você acessa o site por <code>https://SEU_USUARIO.github.io/SEU_REPO/</code>, cadastre
+            exatamente essa URL (com a barra no final).
+          </p>
+          <p class="muted small">
+            Login: escopos <code>identify email guilds messages.read</code>. Adicionar o bot: escopos
+            <code>bot identify messages.read applications.commands</code> — o escopo <code>bot</code> é
+            obrigatório para usar o Legere Bot. Depois de <strong>Entrar com Discord</strong>, o seu
+            perfil mostra a seção <strong>Adicionar o Legere Bot</strong> com os seus servidores
+            para escolher em qual deles adicionar o bot.
+          </p>
+        </div>
+      </details>
+
       <button id="gate-back" type="button" class="btn ghost small">Voltar ao login</button>
     </section>
 
@@ -97,80 +101,162 @@
         </div>
       </div>
 
-      <p class="note">
-        Conta conectada. Os dados detalhados do perfil (ID, nome de usuário, e-mail, idioma, MFA,
-        assinatura, avatar/banner, flags, servidores, permissões aceitas e respostas da API) ficam
-        visíveis somente na <strong>área administrativa</strong>.
-      </p>
+      <div class="admin-tabs user-tabs" role="tablist" aria-label="Seções do painel">
+        <button id="profile-tab-main" type="button" class="tab active" role="tab" aria-selected="true" aria-controls="profile-panel-main">Bot e voz</button>
+        <button id="profile-tab-advanced" type="button" class="tab" role="tab" aria-selected="false" aria-controls="profile-panel-advanced">Avançados</button>
+      </div>
 
-      <section id="verify-key-box" class="box verify-box">
-        <h3>Seu código de verificação</h3>
+      <div id="profile-panel-main" role="tabpanel" aria-labelledby="profile-tab-main">
+        <!-- Em primeiro lugar: adicionar o bot ao servidor -->
+        <section id="bot-invite-box" class="box config-box invite-first">
+          <h3 class="box-title">1. Adicionar o Legere Bot ao seu servidor</h3>
+          <p class="muted small">
+            Escolha em qual servidor você quer adicionar o Legere Bot. O botão abre a autorização do
+            Discord com esse servidor já selecionado (o bot precisa ler mensagens e falar em chamadas
+            de voz). Se preferir, deixe “Escolher o servidor no Discord” para escolher na própria tela
+            do Discord.
+          </p>
+          <label for="invite-guild">Servidor onde adicionar o bot</label>
+          <select id="invite-guild"></select>
+          <p id="invite-guild-note" class="muted small"></p>
+          <div class="actions config-actions">
+            <button id="invite-bot" type="button" class="btn primary">Adicionar o Legere Bot</button>
+          </div>
+        </section>
+
+        <!-- Logo em seguida: voz e preferências pessoais -->
+        <section id="bot-config-box" class="box config-box">
+          <h3 class="box-title">2. Sua voz e preferências</h3>
+          <p class="muted small">
+            Escolha o modo, a voz, a velocidade e os ajustes que o bot usa quando lê as suas
+            mensagens. Com o servidor de login conectado, clique em <strong>Aplicar pelo site</strong>
+            para enviar ao bot (ele busca as mudanças em até ~20 segundos). Sem login, use
+            <strong>Salvar neste navegador</strong> ou os comandos <code>/set</code> na aba
+            <strong>Avançados</strong>.
+          </p>
+          <div class="config-grid">
+            <div>
+              <label for="config-mode">Modo de voz</label>
+              <select id="config-mode">
+                <option value="">Manter como está (padrão do servidor)</option>
+                <option value="edge">edge — Edge Neural TTS (gratis, 300+ vozes)</option>
+                <option value="gtts">gtts — Google Translate TTS (gratis)</option>
+                <option value="espeak">espeak — eSpeak NG (local, gratis)</option>
+              </select>
+              <p id="config-mode-hint" class="config-hint">Cada modo guarda o seu próprio preset de voz, velocidade, tom e volume.</p>
+            </div>
+            <div>
+              <label for="config-voice-language">Idioma da voz</label>
+              <select id="config-voice-language"></select>
+            </div>
+            <div>
+              <label for="config-voice">Sua voz</label>
+              <select id="config-voice"></select>
+              <p id="config-voice-hint" class="config-hint"></p>
+            </div>
+            <div>
+              <label for="config-speaking-rate">Velocidade da fala</label>
+              <div class="config-range-row">
+                <input id="config-speaking-rate" type="text" maxlength="20" inputmode="decimal" placeholder="ex.: 1.25" autocomplete="off" spellcheck="false">
+                <input id="config-speaking-rate-range" type="range" min="0.25" max="4" step="0.05" value="1" aria-label="Velocidade da fala">
+              </div>
+              <p id="config-speaking-rate-hint" class="config-hint"></p>
+            </div>
+            <div id="config-pitch-wrap">
+              <label for="config-pitch">Tom da voz (Hz) — só no modo edge</label>
+              <div class="config-range-row">
+                <input id="config-pitch" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 5" autocomplete="off" spellcheck="false">
+                <input id="config-pitch-range" type="range" min="-50" max="50" step="1" value="0" aria-label="Tom da voz (Hz)">
+              </div>
+              <p class="config-hint">Deslocamento em Hz (−50 a 50). Deixe vazio para usar o padrão do servidor.</p>
+            </div>
+            <div id="config-volume-wrap">
+              <label for="config-volume">Volume (%) — só no modo edge</label>
+              <div class="config-range-row">
+                <input id="config-volume" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 20" autocomplete="off" spellcheck="false">
+                <input id="config-volume-range" type="range" min="-90" max="100" step="1" value="0" aria-label="Volume da voz (%)">
+              </div>
+              <p class="config-hint">Ajuste em % (−90 a 100). Deixe vazio para usar o padrão do servidor.</p>
+            </div>
+            <div>
+              <label for="config-nick">Apelido no "&lt;usuário&gt; disse"</label>
+              <input id="config-nick" type="text" maxlength="100" placeholder="ex.: Cross" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="actions config-actions">
+            <button id="config-apply" type="button" class="btn primary" disabled>Aplicar pelo site</button>
+            <button id="config-save" type="button" class="btn small">Salvar neste navegador</button>
+          </div>
+          <p id="config-apply-note" class="config-apply-note muted small" aria-live="polite"></p>
+          <p id="config-status" class="config-status" role="status"></p>
+        </section>
+
+        <section id="first-steps" class="box steps-box">
+          <h3 class="box-title">Primeiros passos no Discord</h3>
+          <ol class="steps">
+            <li>Entre em um canal de voz e rode <code>/join</code> para o bot entrar na chamada.</li>
+            <li>Rode <code>/setup #canal-de-texto</code> para escolher qual canal de texto o bot deve ler (pede permissão de administrador).</li>
+            <li>Fale no canal de texto ou use <code>/tts sua mensagem</code> para testar a voz.</li>
+            <li>Ajuste voz, velocidade e tradução aqui no site ou com <code>/settings</code> no Discord.</li>
+          </ol>
+        </section>
+
+        <section id="verify-key-box" class="box verify-box">
+          <h3 class="box-title">Seu código de verificação</h3>
+          <p class="muted small">
+            Este é o seu <code>verify_key</code>: ele identifica a sua conta no Legere Bot e aparece
+            no painel administrativo junto com o seu login.
+          </p>
+          <div class="copy-row">
+            <code id="verify-key" class="mono verify-key">—</code>
+            <button id="copy-verify-key" type="button" class="btn small" disabled>Copiar código</button>
+          </div>
+          <p id="verify-key-note" class="muted small"></p>
+        </section>
+
+        <section id="bot-commands-box" class="box commands-box">
+          <h3 class="box-title">Comandos do Legere Bot</h3>
+          <p class="muted small">
+            Estes são os comandos que você digita no Discord (com <code>/</code> ou com o prefixo
+            <code>-</code>, quando o servidor usa prefixo). Clique em <strong>Copiar</strong> e cole
+            no canal do servidor.
+          </p>
+          <details id="bot-commands-details" class="commands-details">
+            <summary>Ver a lista de comandos</summary>
+            <ul id="bot-commands-list" class="bot-commands"></ul>
+          </details>
+        </section>
+      </div>
+
+      <div id="profile-panel-advanced" class="hidden" role="tabpanel" aria-labelledby="profile-tab-advanced">
         <p class="muted small">
-          Este é o seu <code>verify_key</code>: ele identifica a sua conta no Legere Bot e aparece
-          no painel administrativo junto com o seu login.
-        </p>
-        <div class="copy-row">
-          <code id="verify-key" class="mono verify-key">—</code>
-          <button id="copy-verify-key" type="button" class="btn small" disabled>Copiar código</button>
-        </div>
-        <p id="verify-key-note" class="muted small"></p>
-      </section>
-
-      <section id="first-steps" class="box steps-box">
-        <h3>Primeiros passos</h3>
-        <ol class="steps">
-          <li><strong>Copie o seu código de verificação</strong> acima — ele fica guardado na sua conta.</li>
-          <li><strong>Adicione o Legere Bot</strong> ao seu servidor na seção abaixo (ou peça a um administrador do servidor).</li>
-          <li>No Discord, entre em um canal de voz e rode <code>/setup #canal-de-texto</code> para escolher qual canal o bot deve ler.</li>
-          <li>Rode <code>/join</code> para o bot entrar na sua chamada de voz e começar a ler as mensagens.</li>
-          <li>Ajuste voz, velocidade e tradução com <code>/settings</code> ou monte os comandos <code>/set</code> no configurador abaixo.</li>
-        </ol>
-      </section>
-
-      <section id="bot-commands-box" class="box commands-box">
-        <h3>Códigos do Legere Bot (comandos)</h3>
-        <p class="muted small">
-          Estes são os comandos que você digita no Discord (com <code>/</code> ou com o prefixo
-          <code>-</code>, quando o servidor usa prefixo). Clique em <strong>Copiar</strong> e cole
-          no canal do servidor.
-        </p>
-        <ul id="bot-commands-list" class="bot-commands"></ul>
-      </section>
-
-      <section id="bot-invite-box" class="box config-box">
-        <h3>Adicionar o Legere Bot ao seu servidor</h3>
-        <p class="muted small">
-          Escolha em qual servidor você quer adicionar o Legere Bot. O botão abre a autorização do
-          Discord com esse servidor já selecionado (escopos
-          <code>bot identify messages.read applications.commands</code> e as permissões necessárias
-          para ler mensagens e falar em chamadas de voz). Deixar a opção “Escolher o servidor no
-          Discord” mantém a escolha do servidor na própria tela do Discord.
-        </p>
-        <label for="invite-guild">Servidor onde adicionar o bot</label>
-        <select id="invite-guild"></select>
-        <p id="invite-guild-note" class="muted small"></p>
-        <div class="actions config-actions">
-          <button id="invite-bot" type="button" class="btn primary">Adicionar o Legere Bot</button>
-        </div>
-      </section>
-
-      <section id="bot-config-box" class="box config-box">
-        <h3>Configurar o Legere Bot</h3>
-        <p class="muted small">
-          Escolha o modo de voz, o idioma/voz, a velocidade, o tom e o volume nas opções abaixo.
-          Com o servidor de login conectado, use <strong>Aplicar pelo site</strong> para enviar as
-          preferências pessoais ao bot (ele busca as mudanças em até ~20 segundos) ou
-          <strong>Salvar</strong> para guardá-las neste navegador. Em qualquer caso, o site também
-          monta os comandos <code>/set</code> prontos para colar no Discord do servidor. Use
-          <code>/settings</code> para ver os valores atuais e <code>/setup</code> para escolher o
-          canal de texto.
+          Opções para administradores de servidor e ajustes técnicos. Se você só quer usar o bot,
+          não precisa mexer aqui.
         </p>
 
-        <label for="config-guild">Servidor (para salvar as preferências neste navegador)</label>
-        <select id="config-guild"></select>
-        <p id="config-guild-note" class="muted small"></p>
+        <section class="box config-box">
+          <h3 class="box-title">Usar comandos <code>/set</code> no Discord</h3>
+          <p class="muted small">
+            Monte comandos <code>/set</code> prontos para colar no Discord do servidor. As
+            preferências salvas neste navegador ficam separadas por servidor.
+          </p>
+          <label for="config-guild">Servidor (para salvar as preferências neste navegador)</label>
+          <select id="config-guild"></select>
+          <p id="config-guild-note" class="muted small"></p>
+          <div class="actions config-actions">
+            <button id="config-clear" type="button" class="btn ghost small">Limpar preferências</button>
+          </div>
 
-        <details class="config-group" open>
+          <h4 class="config-subtitle">Comandos gerados</h4>
+          <p id="config-empty" class="muted small">Altere alguma opção na aba “Bot e voz” para gerar os comandos.</p>
+          <ul id="config-commands" class="config-commands"></ul>
+          <div class="actions">
+            <button id="config-copy" type="button" class="btn primary small">Copiar todos os comandos</button>
+          </div>
+        </section>
+
+        <details id="config-server-settings" class="config-group box">
           <summary>Configurações do servidor (pedem permissão de administrador)</summary>
           <div class="config-grid">
             <div>
@@ -283,76 +369,14 @@
           </div>
         </details>
 
-        <details class="config-group" open>
-          <summary>Suas preferências pessoais (modo, voz, velocidade, tom e volume)</summary>
-          <div class="config-grid">
-            <div>
-              <label for="config-mode">Seu modo de voz <code>mode</code></label>
-              <select id="config-mode">
-                <option value="">Manter como está (padrão do servidor)</option>
-                <option value="edge">edge — Edge Neural TTS (gratis, 300+ vozes)</option>
-                <option value="gtts">gtts — Google Translate TTS (gratis)</option>
-                <option value="espeak">espeak — eSpeak NG (local, gratis)</option>
-              </select>
-              <p id="config-mode-hint" class="config-hint">Cada modo guarda o seu próprio preset de voz, velocidade, tom e volume.</p>
-            </div>
-            <div>
-              <label for="config-voice-language">Idioma da voz</label>
-              <select id="config-voice-language"></select>
-            </div>
-            <div>
-              <label for="config-voice">Sua voz <code>voice</code></label>
-              <select id="config-voice"></select>
-              <p id="config-voice-hint" class="config-hint"></p>
-            </div>
-            <div>
-              <label for="config-speaking-rate">Velocidade da fala <code>speaking_rate</code></label>
-              <div class="config-range-row">
-                <input id="config-speaking-rate" type="text" maxlength="20" inputmode="decimal" placeholder="ex.: 1.25" autocomplete="off" spellcheck="false">
-                <input id="config-speaking-rate-range" type="range" min="0.25" max="4" step="0.05" value="1" aria-label="Velocidade da fala">
-              </div>
-              <p id="config-speaking-rate-hint" class="config-hint"></p>
-            </div>
-            <div id="config-pitch-wrap">
-              <label for="config-pitch">Tom <code>voice_tuning pitch</code> (Hz, só edge)</label>
-              <div class="config-range-row">
-                <input id="config-pitch" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 5" autocomplete="off" spellcheck="false">
-                <input id="config-pitch-range" type="range" min="-50" max="50" step="1" value="0" aria-label="Tom da voz (Hz)">
-              </div>
-              <p class="config-hint">Deslocamento em Hz (−50 a 50). Deixe vazio para usar o padrão do servidor.</p>
-            </div>
-            <div id="config-volume-wrap">
-              <label for="config-volume">Volume <code>voice_tuning volume</code> (%, só edge)</label>
-              <div class="config-range-row">
-                <input id="config-volume" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 20" autocomplete="off" spellcheck="false">
-                <input id="config-volume-range" type="range" min="-90" max="100" step="1" value="0" aria-label="Volume da voz (%)">
-              </div>
-              <p class="config-hint">Ajuste em % (−90 a 100). Deixe vazio para usar o padrão do servidor.</p>
-            </div>
-            <div>
-              <label for="config-nick">Apelido no "&lt;usuário&gt; disse" <code>nick</code></label>
-              <input id="config-nick" type="text" maxlength="100" placeholder="ex.: Cross" autocomplete="off" spellcheck="false">
-            </div>
-          </div>
-        </details>
+        <p class="note">
+          Conta conectada. Os dados detalhados do perfil (ID, nome de usuário, e-mail, idioma, MFA,
+          assinatura, avatar/banner, flags, servidores, permissões aceitas e respostas da API) ficam
+          visíveis somente na <strong>área administrativa</strong>.
+        </p>
+      </div>
 
-        <div class="actions config-actions">
-          <button id="config-save" type="button" class="btn small">Salvar preferências</button>
-          <button id="config-apply" type="button" class="btn primary small" disabled>Aplicar pelo site</button>
-          <button id="config-clear" type="button" class="btn ghost small">Limpar preferências</button>
-        </div>
-        <p id="config-apply-note" class="config-apply-note muted small" aria-live="polite"></p>
-        <p id="config-status" class="config-status" role="status"></p>
-
-        <h4 class="config-subtitle">Comandos gerados</h4>
-        <p id="config-empty" class="muted small">Altere alguma opção acima para gerar os comandos.</p>
-        <ul id="config-commands" class="config-commands"></ul>
-        <div class="actions">
-          <button id="config-copy" type="button" class="btn primary small">Copiar todos os comandos</button>
-        </div>
-      </section>
-
-      <div class="actions">
+      <div class="actions profile-actions">
         <button id="profile-refresh" type="button" class="btn primary">Atualizar dados</button>
         <button id="profile-switch" type="button" class="btn ghost">Trocar de conta</button>
         <button id="profile-logout" type="button" class="btn danger">Sair</button>

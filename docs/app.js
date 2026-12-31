@@ -697,6 +697,28 @@ function route() {
   showOAuth(message);
 }
 
+// Aba do painel do utilizador: "main" (bot e voz) ou "advanced" (Avançados).
+function showProfileTab(name) {
+  const tab = name === "advanced" ? "advanced" : "main";
+  const buttons = [
+    ["main", $("profile-tab-main")],
+    ["advanced", $("profile-tab-advanced")],
+  ];
+  const panels = [
+    ["main", $("profile-panel-main")],
+    ["advanced", $("profile-panel-advanced")],
+  ];
+  for (const [key, button] of buttons) {
+    if (!button) continue;
+    button.classList.toggle("active", key === tab);
+    button.setAttribute("aria-selected", key === tab ? "true" : "false");
+  }
+  for (const [key, panel] of panels) {
+    if (!panel) continue;
+    panel.classList.toggle("hidden", key !== tab);
+  }
+}
+
 function showProfileView() {
   showView("profile");
   $("profile-error").classList.add("hidden");
@@ -705,6 +727,7 @@ function showProfileView() {
   $("profile-handle").textContent = "";
   $("profile-avatar").removeAttribute("src");
   renderVerifyKey("", "Carregando seu código de verificação...");
+  showProfileTab("main");
   resetConfigUI();
   void loadProfile();
 }
@@ -1569,8 +1592,8 @@ function updateConfigApplyState() {
   if (!note) return;
   if (!apiBase) {
     note.textContent =
-      "Modo estático: o site não envia preferências ao bot. Use os comandos /set gerados abaixo " +
-      "ou conecte o servidor de login (docs/auth-config.js com apiBase) para aplicar pelo site.";
+      "Modo estático: o site não envia preferências ao bot. Use os comandos /set gerados na aba " +
+      "Avançados ou conecte o servidor de login (docs/auth-config.js com apiBase) para aplicar pelo site.";
   } else if (!token) {
     note.textContent = "Entre com o Discord para aplicar as preferências diretamente pelo site.";
   } else if (applying) {
@@ -2365,6 +2388,11 @@ function bindEvents() {
     }
     await copyToClipboard(commands.join("\n"), $("config-copy"), "Copiar todos os comandos");
   });
+
+  const tabMain = $("profile-tab-main");
+  if (tabMain) tabMain.addEventListener("click", () => showProfileTab("main"));
+  const tabAdvanced = $("profile-tab-advanced");
+  if (tabAdvanced) tabAdvanced.addEventListener("click", () => showProfileTab("advanced"));
 
   $("profile-refresh").addEventListener("click", () => {
     $("profile-refresh").disabled = true;
