@@ -13,5 +13,5 @@
  * Veja auth-server/README.md para publicar o servidor.
  */
 window.LEGERE_AUTH_CONFIG = Object.freeze({
-  apiBase: ""
+  apiBase: "https://legere-auth.wispbyte.app"
 });
