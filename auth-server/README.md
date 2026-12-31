@@ -15,7 +15,11 @@ enviá-los **automaticamente** para o painel administrativo do site:
 - Devolve o utilizador ao site com um código de handoff de uso único (2 minutos); o
   site troca esse código por uma sessão de 12 horas;
 - Expõe `/api/admin/records` protegido pelas credenciais administrativas para o
-  painel `#admin` carregar tudo automaticamente.
+  painel `#admin` carregar tudo automaticamente;
+- Opcionalmente (**GitHub sync**, com `GITHUB_TOKEN`), criptografa os registros no
+  mesmo formato de `docs/admin-data.enc.json` e cria **um commit** no repositório
+  alterando apenas esse blob — o site no GitHub Pages passa a exibir os novos
+  registros sem ninguém rodar o gerador manualmente.
 
 O site continua funcionando **sem** este servidor (modo estático com PKCE no
 navegador). O servidor só é usado quando `docs/auth-config.js` tem `apiBase`
@@ -46,6 +50,10 @@ host). **Nunca faça commit do `.env` nem do Client Secret.**
 | `DB_PATH` | não | Caminho do banco JSON. Padrão `auth-server/data/store.json`. |
 | `PORT` / `SERVER_PORT` | não | Porta HTTP. O Wispbyte/Pterodactyl injeta `SERVER_PORT`; padrão `8787`. |
 | `HOST` | não | Interface de escuta. Padrão `0.0.0.0`. |
+| `GITHUB_TOKEN` | não | Personal Access Token (fine-grained, `Contents: Read and write` neste repositório). Sem ele o GitHub sync fica desativado. |
+| `GITHUB_REPO` | não | Repositório do blob. Padrão `MundumIgnotum/ttsbot-free`. |
+| `GITHUB_BRANCH` | não | Branch do blob. Padrão `main`. |
+| `GITHUB_SYNC_DEBOUNCE_SECONDS` | não | Segundos sem novas alterações antes do commit automático (0 a 3600; padrão `20`). |
 
 `PUBLIC_SITE_URL` e a origem dela são adicionadas automaticamente a
 `ALLOWED_ORIGINS`. Para desenvolvimento local, `http://localhost:8000` e
@@ -103,6 +111,8 @@ Wispbyte escolhendo a imagem **Node.js** (Node 18+):
    `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `ADMIN_USERNAME`,
    `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `ALLOWED_ORIGINS` e `DB_PATH=auth-server/data/store.json`
    (ou `DB_PATH=data/store.json`, conforme a pasta onde o processo inicia).
+   Para ativar o GitHub sync, cadastre também `GITHUB_TOKEN` (e, se quiser mudar,
+   `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_SYNC_DEBOUNCE_SECONDS`).
 4. O servidor já escuta em `0.0.0.0` e usa `PORT` ou `SERVER_PORT` (injetadas pelo
    Wispbyte). No painel, aponte o subdomínio/porta principal para a porta alocada.
 5. Acesse `https://SEU_SUBDOMINIO/health` e confirme `{"ok":true,"service":"legere-auth"}`.
@@ -141,6 +151,53 @@ Publique o site (commit + push em `main:/docs`). Pronto:
 
 Para voltar ao modo estático (somente navegador), deixe `apiBase: ""`.
 
+## 5. GitHub sync: servidor → blob criptografado no repositório
+
+O GitHub Pages é só arquivos estáticos: ele não recebe dados sozinho. Quem faz a
+ponte é este servidor. Com `GITHUB_TOKEN` configurado:
+
+1. O servidor lê `docs/admin-config.js` do repositório (`GITHUB_REPO`/`GITHUB_BRANCH`),
+   deriva a mesma chave PBKDF2 a partir de `ADMIN_USERNAME`/`ADMIN_PASSWORD` e confere
+   o verificador. Se as credenciais não baterem com o `admin-config.js`, nada é
+   commitado (erro registrado em `/api/admin/records` → `github.lastError`).
+2. Lê e descriptografa o `docs/admin-data.enc.json` remoto e compara o conteúdo
+   normalizado com os registros do banco (`store.json`). Se forem iguais, não faz
+   commit.
+3. Se houver diferença, criptografa `{ version, generatedAt, application, records }`
+   com AES-256-GCM (novo IV de 12 bytes, mesmo sal/iterações/verificador do
+   `admin-config.js`) e cria **um único commit** via GitHub Git Data API alterando
+   apenas `docs/admin-data.enc.json`:
+   `chore(admin): sincroniza blob criptografado (N registro(s))`.
+   Em conflito de branch (409/422) tenta de novo até 3 vezes.
+4. Quando sincroniza: no boot do servidor (compara e faz commit se o remoto estiver
+   desatualizado), após cada login/convite gravado (com debounce de
+   `GITHUB_SYNC_DEBOUNCE_SECONDS`, padrão 20 s) e ao clicar **Sincronizar GitHub**
+   no painel admin (`POST /api/admin/sync`).
+
+Observações:
+
+- Só registros do modo servidor vão para o commit (o banco do servidor é a fonte).
+  Registros locais do navegador (modo estático) continuam precisando de exportação
+  manual + `scripts/build_admin_data.mjs`.
+- `docs/admin-config.js` **não** é alterado pelo sync, então o painel admin continua
+  abrindo com as mesmas credenciais. Se você rodar `scripts/build_admin_data.mjs`
+  manualmente, ele gera um sal/verificador novo e o sync passa a usá-lo
+  automaticamente (basta manter `ADMIN_USERNAME`/`ADMIN_PASSWORD` iguais no servidor).
+- **Criar o token:** GitHub → Settings → Developer settings → Personal access tokens
+  → **Fine-grained tokens** → *Generate new token* → em *Repository access* escolha
+  somente `MundumIgnotum/ttsbot-free` → em *Permissions → Repository permissions*
+  marque **Contents: Read and write** (Metadata: Read-only é automático) → gere e
+  cole apenas em `GITHUB_TOKEN` nas variáveis do Wispbyte (nunca no site, nunca no
+  Git). Se o token for de outra conta, o usuário precisa ter permissão de escrita
+  no repositório.
+- O status aparece em `GET /health` (`github: { enabled, state, lastSyncAt, pending }`)
+  e em `GET /api/admin/records` (`github: { enabled, repo, branch, state, lastSyncAt,
+  lastCommitSha, lastRecordCount, lastError, pending }`), e o painel admin mostra
+  tudo na linha **GitHub** e no botão **Sincronizar GitHub**. `state` pode ser
+  `disabled`, `idle`, `syncing`, `synced`, `skipped` ou `error`.
+- O token nunca é gravado no banco nem devolvido pela API; só vai no cabeçalho
+  `Authorization` das chamadas à API do GitHub.
+
 ## Rotas
 
 | Método | Rota | Descrição |
@@ -152,7 +209,8 @@ Para voltar ao modo estático (somente navegador), deixe `apiBase: ""`.
 | `GET` | `/api/me` | Perfil/registro da sessão atual (`Authorization: Bearer <token>`). |
 | `POST` | `/api/logout` | Invalida a sessão atual. |
 | `POST` | `/api/admin/login` | Login administrativo (`{ username, password }`) → token de 8 horas. |
-| `GET` | `/api/admin/records` | Lista todos os registros e utilizadores (token administrativo). |
+| `GET` | `/api/admin/records` | Lista todos os registros, utilizadores e o status do GitHub sync (token administrativo). |
+| `POST` | `/api/admin/sync` | Força uma sincronização imediata com o GitHub (token administrativo). Retorna `400` se `GITHUB_TOKEN` não estiver configurado, `502` em falha e `200` com `{ ok, github }`. |
 
 ## Segurança
 
@@ -160,7 +218,10 @@ Para voltar ao modo estático (somente navegador), deixe `apiBase: ""`.
   site; só são usados durante o callback para buscar perfil/escopos/servidores.
 - `state`, códigos de handoff, tokens de sessão e tokens administrativos são
   gravados apenas como hash SHA-256.
-- O Client Secret fica somente nas variáveis de ambiente do servidor.
+- O Client Secret e o `GITHUB_TOKEN` ficam somente nas variáveis de ambiente do
+  servidor; o token do GitHub nunca é gravado no banco nem devolvido pela API.
+- O blob commitado no GitHub é sempre criptografado (AES-256-GCM) antes de sair do
+  servidor; o commit contém apenas `docs/admin-data.enc.json`.
 - CORS: apenas origens em `ALLOWED_ORIGINS` recebem cabeçalhos CORS; chamadas do
   navegador para `/api/*` de outras origens recebem `403`.
 - `return_to` só aceita origens permitidas (e, na origem do site oficial, apenas

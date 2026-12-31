@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor e os envia automaticamente ao painel admin.
+- **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor, envia-os automaticamente ao painel admin e, com `GITHUB_TOKEN`, criptografa tudo e faz **commit do blob atualizado de volta no GitHub**.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
 - **Site (GitHub Pages):** <https://mundumignotum.github.io/ttsbot-free/>
@@ -156,7 +156,7 @@ Arquivos do site:
 | `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, código de verificação, comandos do bot, formulário do configurador, histórico de logins e detalhes do admin). |
 | `docs/app.js` | OAuth2 com PKCE (modo estático) ou redirecionamento para o servidor de login, chamadas à API do Discord, registro das permissões aceitas e dados detalhados do perfil (para o admin), `verify_key` estável, convite do bot com servidor escolhido, configurador do bot e preferências locais. |
 | `docs/auth-config.js` | Configuração do servidor de login opcional: `apiBase` vazio (`""`) = modo estático; preenchido = usa `auth-server/`. Nunca coloque Client Secret aqui. |
-| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão, aba **logins** (histórico), bloco “Dados completos do perfil (admin)” e carregamento automático dos registros do servidor de login (`/api/admin/login` + `/api/admin/records`). |
+| `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão, aba **logins** (histórico), bloco “Dados completos do perfil (admin)”, carregamento automático dos registros do servidor de login (`/api/admin/login` + `/api/admin/records`) e status/botão **Sincronizar GitHub** (`POST /api/admin/sync`). |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
 | `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
 | `docs/.nojekyll` | Faz o Pages publicar os arquivos estáticos diretamente, sem Jekyll. |
@@ -315,8 +315,10 @@ A área admin fica no rodapé do site (**Área administrativa**, link `#admin`) 
   entre navegadores **não é automática**. Para agregação automática de verdade, publique o servidor de login opcional
   [`auth-server/`](auth-server/README.md) e preencha `apiBase` em `docs/auth-config.js`: o servidor faz a troca de código OAuth
   com o Client Secret guardado só nele (nunca no frontend), guarda login/servidores/autorizações/`verify_key` e o painel admin
-  carrega tudo ao desbloquear. Sem o servidor, cada pessoa exporta o JSON pelo painel (`legere-admin-registros.json`) e você
-  consolida com o script.
+  carrega tudo ao desbloquear. Com `GITHUB_TOKEN` no servidor, ele também **criptografa os registros e commita o novo
+  `docs/admin-data.enc.json` de volta no GitHub** (um commit por sincronização, sem alterar `docs/admin-config.js`), então o
+  site publicado passa a mostrar os novos registros sem rodar o gerador à mão. Sem o servidor, cada pessoa exporta o JSON
+  pelo painel (`legere-admin-registros.json`) e você consolida com o script.
 - **Aviso:** como o blob e o verificador são públicos, use uma senha admin **forte e exclusiva**; a criptografia protege contra
   visitantes casuais sem a senha, mas não substitui autenticação de servidor. Se a senha admin for exposta (por exemplo, compartilhada
   em chat), troque-a rodando novamente o gerador e fazendo push.
@@ -357,7 +359,17 @@ perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
   `/oauth2/@me` e `/users/@me/guilds` se `guilds` foi concedido, gera `verify_key` estável e grava no banco JSON) → redireciona ao
   site com `?auth=ok&handoff=...` (código de uso único válido por 2 minutos).
 - API do site: `POST /api/handoff` (código → sessão de 12h), `GET /api/me`, `POST /api/logout`.
-- API admin: `POST /api/admin/login` (mesmas credenciais admin do site, token de 8h) e `GET /api/admin/records`.
+- API admin: `POST /api/admin/login` (mesmas credenciais admin do site, token de 8h), `GET /api/admin/records`
+  (inclui o status `github`) e `POST /api/admin/sync` (força a sincronização imediata com o GitHub).
+- **GitHub sync (opcional):** com `GITHUB_TOKEN` (PAT fine-grained com **Contents: Read and write** neste repositório),
+  o servidor lê `docs/admin-config.js` do repositório, confere `ADMIN_USERNAME`/`ADMIN_PASSWORD` contra o verificador,
+  compara os registros do banco com o blob remoto descriptografado e, se mudou, criptografa tudo com AES-256-GCM (mesmo
+  sal/iterações/verificador, IV novo) e cria **um único commit** alterando apenas `docs/admin-data.enc.json`
+  (`chore(admin): sincroniza blob criptografado (N registro(s))`). Roda no boot, após cada login/convite (debounce de
+  `GITHUB_SYNC_DEBOUNCE_SECONDS`, padrão 20 s) e pelo botão **Sincronizar GitHub** do painel admin. Variáveis opcionais:
+  `GITHUB_TOKEN`, `GITHUB_REPO` (padrão `MundumIgnotum/ttsbot-free`), `GITHUB_BRANCH` (padrão `main`),
+  `GITHUB_SYNC_DEBOUNCE_SECONDS` (0–3600, padrão 20). Sem `GITHUB_TOKEN`, o sync fica desativado (`state: disabled`) e o
+  restante do servidor funciona igual. Detalhes em [`auth-server/README.md`](auth-server/README.md).
 - Banco JSON (`DB_PATH`, padrão `auth-server/data/store.json`): grava login, servidores, autorizações, escopos, perfil,
   `verify_key` e metadados; **tokens do Discord não são gravados** e `state`, handoffs e tokens de sessão/admin só ficam como hash
   SHA-256. O Client Secret fica apenas em variável de ambiente (`DISCORD_CLIENT_SECRET`).
@@ -640,7 +652,7 @@ D:\BOT
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
 ├─ docs/                       # site (GitHub Pages): index.html, style.css, app.js, auth-config.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
-├─ auth-server/                # servidor de login opcional (Node 18+, zero deps): server.mjs, db.mjs, package.json, .env.example, README.md, test/
+├─ auth-server/                # servidor de login opcional (Node 18+, zero deps): server.mjs, db.mjs, github-sync.mjs, package.json, .env.example, README.md, test/
 ├─ Wispbyte/                   # implantação no Wispbyte: bot.py (FFmpeg via imageio-ffmpeg), requirements.txt, .env.example, README.md
 ├─ scripts/
 │  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs

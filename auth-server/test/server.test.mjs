@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,17 @@ import {
   generateVerifyKey,
   loadConfig,
 } from "../server.mjs";
+import {
+  ADMIN_CONFIG_PATH,
+  ADMIN_DATA_PATH,
+  decryptAdminBlob,
+  deriveAdminKeys,
+  digestRecords,
+  encryptAdminPayload,
+  normalizeRecordsForBlob,
+  parseAdminConfig,
+  syncEncryptedBlobToGithub,
+} from "../github-sync.mjs";
 
 const SITE = "https://mundumignotum.github.io/ttsbot-free/";
 const REDIRECT_URI = "https://auth.example.test/oauth/callback";
@@ -121,7 +133,7 @@ async function startServer(t, { env, fetchImpl } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "legere-auth-test-"));
   const dbPath = join(dir, "store.json");
   const discord = fetchImpl || makeDiscordFetch();
-  const { server, config, db } = createAuthServer({
+  const { server, config, db, githubSync } = createAuthServer({
     env: baseEnv(env),
     fetchImpl: discord.fakeFetch || discord,
     dbPath,
@@ -129,10 +141,11 @@ async function startServer(t, { env, fetchImpl } = {}) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
+    githubSync.stop();
     await new Promise((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   });
-  return { base, server, config, db, dir, dbPath, discord };
+  return { base, server, config, db, githubSync, dir, dbPath, discord };
 }
 
 async function startOAuth(base, params) {
@@ -534,4 +547,431 @@ test("body invalido no handoff/admin retorna 400", async (t) => {
     body: JSON.stringify({ code: "curto" }),
   });
   assert.equal(missing.status, 400);
+});
+
+/* ------------------------------------------------- GitHub sync (opcional) */
+const GITHUB_TOKEN_TEST = "ghp_test_token_1234567890";
+
+function sampleRecord(overrides = {}) {
+  const now = "2026-12-30T12:00:00.000Z";
+  return {
+    id: "11111111-2222-3333-4444-555555555555",
+    appId: DEFAULT_CLIENT_ID,
+    userId: "3001",
+    username: "diana",
+    displayName: "Diana",
+    avatar: null,
+    email: "diana@example.com",
+    verifyKey: "LGRE-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF",
+    scopes: ["identify", "email", "guilds", "messages.read"],
+    permissions: null,
+    botGuildId: null,
+    botGuildName: null,
+    guilds: [{ id: "920", name: "Diana Server", icon: null, owner: true, permissions: "0", manageable: true }],
+    manageableGuilds: [{ id: "920", name: "Diana Server" }],
+    guildsFromCache: false,
+    profile: { discriminator: "0", email: "diana@example.com", verified: true, locale: "pt-BR", mfaEnabled: true, premiumType: 0, banner: null, accentColor: null, publicFlags: 64, flags: 64, system: false },
+    rawUser: { id: "3001", username: "diana", email: "diana@example.com" },
+    rawAuth: { application: { id: DEFAULT_CLIENT_ID, name: "Legere Bot" }, scopes: ["identify", "email", "guilds", "messages.read"] },
+    source: "login",
+    acceptedAt: now,
+    loginAt: now,
+    authorizedAt: now,
+    userAgent: "Mozilla/5.0 Test",
+    authMethod: "server",
+    ...overrides,
+  };
+}
+
+function githubSyncConfig(overrides = {}) {
+  return {
+    ...baseEnv(),
+    clientId: DEFAULT_CLIENT_ID,
+    adminUsername: ADMIN_USER,
+    adminPassword: ADMIN_PASS,
+    githubToken: GITHUB_TOKEN_TEST,
+    githubRepo: "MundumIgnotum/ttsbot-free",
+    githubBranch: "main",
+    ...overrides,
+  };
+}
+
+function makeGithubFixture({ iterations = 100000 } = {}) {
+  const salt = randomBytes(16);
+  const keys = deriveAdminKeys(ADMIN_USER, ADMIN_PASS, salt, iterations);
+  const configJson = {
+    version: 1,
+    kdf: "PBKDF2-SHA256",
+    iterations,
+    salt: salt.toString("base64"),
+    verifier: keys.verifier.toString("base64"),
+    dataUrl: "admin-data.enc.json",
+  };
+  const configJs = `/* teste */\nwindow.LEGERE_ADMIN_CONFIG = Object.freeze(${JSON.stringify(configJson, null, 2)});\n`;
+  const emptyBlob = encryptAdminPayload(
+    {
+      version: 1,
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      application: { id: DEFAULT_CLIENT_ID, name: "Legere Bot" },
+      records: [],
+    },
+    { aesKey: keys.aesKey, iterations, salt, iv: randomBytes(12) }
+  );
+  const state = {
+    repo: "MundumIgnotum/ttsbot-free",
+    branch: "main",
+    files: {
+      [ADMIN_CONFIG_PATH]: configJs,
+      [ADMIN_DATA_PATH]: `${JSON.stringify(emptyBlob, null, 2)}\n`,
+    },
+    refs: { main: "commit-0" },
+    commits: { "commit-0": { sha: "commit-0", tree: { sha: "tree-0" }, parents: [], message: "init" } },
+    blobs: {},
+    trees: {},
+    calls: [],
+    counter: 0,
+    failNextPatchWith: null,
+  };
+
+  function json(status, payload) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      async json() {
+        return payload;
+      },
+      async text() {
+        return typeof payload === "string" ? payload : JSON.stringify(payload);
+      },
+    };
+  }
+  function rawText(text) {
+    return {
+      ok: true,
+      status: 200,
+      async text() {
+        return text;
+      },
+      async json() {
+        return JSON.parse(text);
+      },
+    };
+  }
+
+  async function fakeFetch(url, init = {}) {
+    const target = String(url);
+    const method = init.method || "GET";
+    state.calls.push({
+      url: target,
+      method,
+      headers: init.headers || {},
+      body: init.body ? String(init.body) : null,
+    });
+    if (!target.startsWith("https://api.github.com/")) {
+      throw new Error(`URL inesperada no fetch falso do GitHub: ${target}`);
+    }
+    const pathname = new URL(target).pathname;
+    const base = `/repos/${state.repo}`;
+    if (method === "GET" && pathname === `${base}/contents/${ADMIN_CONFIG_PATH}`) {
+      const text = state.files[ADMIN_CONFIG_PATH];
+      return text === undefined ? json(404, { message: "Not Found" }) : rawText(text);
+    }
+    if (method === "GET" && pathname === `${base}/contents/${ADMIN_DATA_PATH}`) {
+      const text = state.files[ADMIN_DATA_PATH];
+      return text === undefined ? json(404, { message: "Not Found" }) : rawText(text);
+    }
+    if (method === "GET" && pathname === `${base}/git/ref/heads/${state.branch}`) {
+      return json(200, { ref: `refs/heads/${state.branch}`, object: { sha: state.refs[state.branch] } });
+    }
+    const commitMatch = new RegExp(`^${base}/git/commits/([^/]+)$`).exec(pathname);
+    if (method === "GET" && commitMatch) {
+      const commit = state.commits[commitMatch[1]];
+      return commit ? json(200, commit) : json(404, { message: "Not Found" });
+    }
+    if (method === "POST" && pathname === `${base}/git/blobs`) {
+      const body = JSON.parse(init.body);
+      state.counter += 1;
+      const sha = `blob-${state.counter}`;
+      state.blobs[sha] = Buffer.from(body.content, body.encoding === "base64" ? "base64" : "utf8").toString("utf8");
+      return json(201, { sha });
+    }
+    if (method === "POST" && pathname === `${base}/git/trees`) {
+      const body = JSON.parse(init.body);
+      state.counter += 1;
+      const sha = `tree-${state.counter}`;
+      state.trees[sha] = body;
+      return json(201, { sha });
+    }
+    if (method === "POST" && pathname === `${base}/git/commits`) {
+      const body = JSON.parse(init.body);
+      state.counter += 1;
+      const sha = `commit-${state.counter}`;
+      state.commits[sha] = { sha, tree: { sha: body.tree }, parents: body.parents, message: body.message };
+      return json(201, { sha });
+    }
+    if (method === "PATCH" && pathname === `${base}/git/refs/heads/${state.branch}`) {
+      if (state.failNextPatchWith) {
+        const status = state.failNextPatchWith;
+        state.failNextPatchWith = null;
+        return json(status, { message: "Reference update failed" });
+      }
+      const body = JSON.parse(init.body);
+      state.refs[state.branch] = body.sha;
+      const tree = state.trees[state.commits[body.sha].tree.sha];
+      for (const entry of tree.tree) {
+        if (entry.path === ADMIN_DATA_PATH) state.files[ADMIN_DATA_PATH] = state.blobs[entry.sha];
+      }
+      return json(200, { object: { sha: body.sha } });
+    }
+    return json(404, { message: `rota falsa nao implementada: ${method} ${pathname}` });
+  }
+
+  return { state, keys, salt, iterations, fakeFetch, configJs };
+}
+
+test("github-sync: parseAdminConfig, encrypt e decrypt usam o mesmo formato do site", () => {
+  const fixture = makeGithubFixture();
+  const parsed = parseAdminConfig(fixture.configJs);
+  assert.equal(parsed.iterations, fixture.iterations);
+  assert.equal(parsed.saltBase64, fixture.salt.toString("base64"));
+  assert.equal(parsed.dataPath, ADMIN_DATA_PATH);
+  const keys = deriveAdminKeys(ADMIN_USER, ADMIN_PASS, parsed.salt, parsed.iterations);
+  assert.equal(keys.verifier.equals(fixture.keys.verifier), true);
+
+  const blob = encryptAdminPayload(
+    { version: 1, records: [{ id: "x" }] },
+    { aesKey: keys.aesKey, iterations: parsed.iterations, salt: parsed.salt, iv: randomBytes(12) }
+  );
+  assert.equal(blob.alg, "AES-256-GCM");
+  assert.equal(blob.kdf, "PBKDF2-SHA256");
+  const payload = decryptAdminBlob(blob, {
+    aesKey: keys.aesKey,
+    iterations: parsed.iterations,
+    salt: parsed.salt,
+  });
+  assert.deepEqual(payload.records, [{ id: "x" }]);
+
+  const wrongKeys = deriveAdminKeys(ADMIN_USER, "outra-senha", parsed.salt, parsed.iterations);
+  assert.throws(() =>
+    decryptAdminBlob(blob, {
+      aesKey: wrongKeys.aesKey,
+      iterations: parsed.iterations,
+      salt: parsed.salt,
+    })
+  );
+  assert.throws(() => parseAdminConfig("window.nada = 1;"), /LEGERE_ADMIN_CONFIG/);
+  assert.throws(
+    () => parseAdminConfig('window.LEGERE_ADMIN_CONFIG = Object.freeze({"iterations":10,"salt":"x","verifier":"y"});'),
+    /iterations/
+  );
+});
+
+test("github-sync: criptografa registros e cria um unico commit; repete sem commit se nada mudou", async () => {
+  const fixture = makeGithubFixture();
+  const config = githubSyncConfig();
+  const records = [sampleRecord()];
+  const initialConfigText = fixture.state.files[ADMIN_CONFIG_PATH];
+
+  const first = await syncEncryptedBlobToGithub({
+    config,
+    records,
+    fetchImpl: fixture.fakeFetch,
+    now: () => Date.parse("2026-12-31T12:00:00.000Z"),
+  });
+  assert.equal(first.committed, true);
+  assert.match(first.commitSha, /^commit-/);
+  assert.equal(first.recordCount, 1);
+  assert.equal(fixture.state.refs.main, first.commitSha);
+  // docs/admin-config.js nao e alterado (sal/verificador continuam os mesmos).
+  assert.equal(fixture.state.files[ADMIN_CONFIG_PATH], initialConfigText);
+
+  // O blob remoto descriptografa com a mesma chave/verificador do site.
+  const remoteBlob = JSON.parse(fixture.state.files[ADMIN_DATA_PATH]);
+  assert.equal(remoteBlob.alg, "AES-256-GCM");
+  assert.equal(remoteBlob.iterations, fixture.iterations);
+  assert.equal(remoteBlob.salt, fixture.salt.toString("base64"));
+  assert.notEqual(remoteBlob.iv, "");
+  const payload = decryptAdminBlob(remoteBlob, {
+    aesKey: fixture.keys.aesKey,
+    iterations: fixture.iterations,
+    salt: fixture.salt,
+  });
+  assert.equal(payload.records.length, 1);
+  assert.equal(payload.records[0].id, records[0].id);
+  assert.equal(payload.records[0].verifyKey, records[0].verifyKey);
+  assert.equal(payload.records[0].email, "diana@example.com");
+  assert.equal(payload.records[0].authMethod, "server");
+  assert.deepEqual(payload.records[0].scopes, ["email", "guilds", "identify", "messages.read"]);
+
+  // Um unico commit: 1 POST /git/commits e 1 PATCH no ref.
+  assert.equal(
+    fixture.state.calls.filter((c) => c.method === "POST" && c.url.endsWith("/git/commits")).length,
+    1
+  );
+  assert.equal(fixture.state.calls.filter((c) => c.method === "PATCH").length, 1);
+  // Token so no header Authorization (nunca na URL ou no corpo).
+  const githubCalls = fixture.state.calls.filter((c) => c.url.startsWith("https://api.github.com/"));
+  assert.ok(githubCalls.every((c) => c.headers.Authorization === `Bearer ${GITHUB_TOKEN_TEST}`));
+  assert.equal(
+    githubCalls.some(
+      (c) => c.url.includes(GITHUB_TOKEN_TEST) || String(c.body || "").includes(GITHUB_TOKEN_TEST)
+    ),
+    false
+  );
+
+  // Segunda chamada com os mesmos registros: nenhum commit novo.
+  const second = await syncEncryptedBlobToGithub({ config, records, fetchImpl: fixture.fakeFetch });
+  assert.equal(second.committed, false);
+  assert.equal(second.commitSha, null);
+  assert.equal(fixture.state.calls.filter((c) => c.method === "PATCH").length, 1);
+
+  // Registro novo: novo commit com 2 registros.
+  const third = await syncEncryptedBlobToGithub({
+    config,
+    records: [sampleRecord(), sampleRecord({ id: "22222222-3333-4444-5555-666666666666", userId: "3002", verifyKey: "LGRE-1111-2222-3333-4444-5555-6666", source: "bot_invite", botGuildId: "930", botGuildName: "Edu Server", permissions: "137743424" })],
+    fetchImpl: fixture.fakeFetch,
+  });
+  assert.equal(third.committed, true);
+  assert.equal(third.recordCount, 2);
+  assert.equal(fixture.state.calls.filter((c) => c.method === "PATCH").length, 2);
+});
+
+test("github-sync: senha admin diferente do admin-config.js nao cria commit", async () => {
+  const fixture = makeGithubFixture();
+  const initialData = fixture.state.files[ADMIN_DATA_PATH];
+  const config = githubSyncConfig({ adminPassword: "senha-errada" });
+  await assert.rejects(
+    () => syncEncryptedBlobToGithub({ config, records: [sampleRecord()], fetchImpl: fixture.fakeFetch }),
+    /ADMIN_USERNAME\/ADMIN_PASSWORD nao correspondem/
+  );
+  assert.equal(fixture.state.files[ADMIN_DATA_PATH], initialData);
+  assert.equal(fixture.state.calls.some((c) => c.method === "POST" || c.method === "PATCH"), false);
+  assert.equal(fixture.state.refs.main, "commit-0");
+});
+
+test("github-sync: conflito no PATCH (422) e repetido e cria o commit na tentativa seguinte", async () => {
+  const fixture = makeGithubFixture();
+  fixture.state.failNextPatchWith = 422;
+  const result = await syncEncryptedBlobToGithub({
+    config: githubSyncConfig(),
+    records: [sampleRecord()],
+    fetchImpl: fixture.fakeFetch,
+  });
+  assert.equal(result.committed, true);
+  assert.equal(fixture.state.calls.filter((c) => c.method === "PATCH").length, 2);
+  assert.equal(fixture.state.refs.main, result.commitSha);
+});
+
+test("github-sync no servidor: callback agenda sync, /api/admin/sync forca e /health mostra status", async (t) => {
+  const fixture = makeGithubFixture();
+  const discord = makeDiscordFetch();
+  async function combinedFetch(url, init = {}) {
+    const target = String(url);
+    if (target.startsWith("https://api.github.com/")) return fixture.fakeFetch(url, init);
+    return discord.fakeFetch(url, init);
+  }
+  const { base, githubSync } = await startServer(t, {
+    env: {
+      GITHUB_TOKEN: GITHUB_TOKEN_TEST,
+      GITHUB_REPO: "MundumIgnotum/ttsbot-free",
+      GITHUB_BRANCH: "main",
+      GITHUB_SYNC_DEBOUNCE_SECONDS: "3600",
+    },
+    fetchImpl: combinedFetch,
+  });
+
+  const health = await (await fetch(`${base}/health`)).json();
+  assert.equal(health.github.enabled, true);
+  assert.equal(health.github.state, "idle");
+
+  // Login completo: o callback grava o registro e agenda o sync (debounce de 1h aqui).
+  const start = await startOAuth(base, { flow: "login", return_to: SITE });
+  const callback = await finishOAuth(base, start.url.searchParams.get("state"));
+  assert.equal(callback.response.status, 302);
+  assert.equal(fixture.state.refs.main, "commit-0");
+  assert.equal(githubSync.snapshot().pending, true);
+
+  // Sincronizacao manual (a mesma que o botao do admin usa).
+  const synced = await githubSync.syncNow("teste");
+  assert.equal(synced.state, "synced");
+  assert.match(synced.lastCommitSha, /^commit-/);
+  assert.equal(synced.lastRecordCount, 1);
+  assert.equal(synced.lastError, null);
+  assert.equal(fixture.state.refs.main, synced.lastCommitSha);
+  const remoteBlob = JSON.parse(fixture.state.files[ADMIN_DATA_PATH]);
+  const payload = decryptAdminBlob(remoteBlob, {
+    aesKey: fixture.keys.aesKey,
+    iterations: fixture.iterations,
+    salt: fixture.salt,
+  });
+  assert.equal(payload.records.length, 1);
+  assert.equal(payload.records[0].userId, "1001");
+  assert.match(payload.records[0].verifyKey, VERIFY_KEY_RE);
+  assert.equal(payload.records[0].authMethod, "server");
+
+  // Login admin e POST /api/admin/sync: nada mudou -> "skipped", sem novo commit.
+  const admin = await (
+    await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS }),
+    })
+  ).json();
+  const anonymousSync = await fetch(`${base}/api/admin/sync`, { method: "POST" });
+  assert.equal(anonymousSync.status, 401);
+
+  const patchCallsBefore = fixture.state.calls.filter((c) => c.method === "PATCH").length;
+  const manual = await fetch(`${base}/api/admin/sync`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${admin.token}` },
+  });
+  assert.equal(manual.status, 200);
+  const manualBody = await manual.json();
+  assert.equal(manualBody.ok, true);
+  assert.equal(manualBody.github.state, "skipped");
+  assert.equal(fixture.state.calls.filter((c) => c.method === "PATCH").length, patchCallsBefore);
+
+  const records = await (
+    await fetch(`${base}/api/admin/records`, {
+      headers: { Authorization: `Bearer ${admin.token}` },
+    })
+  ).json();
+  assert.equal(records.github.enabled, true);
+  assert.equal(records.github.repo, "MundumIgnotum/ttsbot-free");
+  assert.equal(records.github.branch, "main");
+  assert.equal(records.github.lastCommitSha, synced.lastCommitSha);
+  assert.equal(JSON.stringify(records).includes(GITHUB_TOKEN_TEST), false);
+  assert.equal(JSON.stringify(health).includes(GITHUB_TOKEN_TEST), false);
+});
+
+test("github-sync no servidor: sem GITHUB_TOKEN, /api/admin/sync retorna 400 e health mostra desativado", async (t) => {
+  const { base, githubSync } = await startServer(t);
+  assert.equal(githubSync.enabled, false);
+  const health = await (await fetch(`${base}/health`)).json();
+  assert.equal(health.github.enabled, false);
+  assert.equal(health.github.state, "disabled");
+
+  const admin = await (
+    await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS }),
+    })
+  ).json();
+  const sync = await fetch(`${base}/api/admin/sync`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${admin.token}` },
+  });
+  assert.equal(sync.status, 400);
+  const body = await sync.json();
+  assert.equal(body.ok, false);
+  assert.match(body.error, /GITHUB_TOKEN/);
+
+  const records = await (
+    await fetch(`${base}/api/admin/records`, {
+      headers: { Authorization: `Bearer ${admin.token}` },
+    })
+  ).json();
+  assert.equal(records.github.enabled, false);
+  assert.equal(records.github.state, "disabled");
 });

@@ -108,6 +108,8 @@
     skipped: 0,
     activeScope: "bot",
     busy: false,
+    github: null,
+    githubSyncing: false,
   };
 
   /* ------------------------------------------------------------- utilidades */
@@ -1110,8 +1112,52 @@
     const refreshButton = $("admin-refresh");
     if (refreshButton) refreshButton.disabled = !state.serverConfigured || !state.unlocked;
 
+    const syncButton = $("admin-sync");
+    if (syncButton) {
+      const github = state.github;
+      syncButton.disabled =
+        !state.serverConfigured ||
+        !state.unlocked ||
+        state.githubSyncing ||
+        !github ||
+        !github.enabled;
+      if (!state.githubSyncing) syncButton.textContent = "Sincronizar GitHub";
+    }
+    const githubBox = $("admin-github");
+    if (githubBox) githubBox.textContent = describeGithub(state.github);
+
     renderTabs(model);
     renderPanel(model);
+  }
+
+  function describeGithub(github) {
+    if (!state.serverConfigured) {
+      return "GitHub: sincronização disponível apenas com o servidor de login configurado (apiBase).";
+    }
+    if (!github || typeof github !== "object") {
+      return "GitHub: status indisponível (o servidor não informou o estado da sincronização).";
+    }
+    if (!github.enabled) {
+      return "GitHub: sincronização desativada (defina GITHUB_TOKEN no servidor).";
+    }
+    const labels = {
+      idle: "ocioso",
+      syncing: "sincronizando...",
+      synced: "sincronizado",
+      skipped: "já atualizado (nenhum commit necessário)",
+      error: "erro",
+      disabled: "desativada",
+    };
+    const parts = [`GitHub: ${labels[github.state] || github.state || "desconhecido"}`];
+    if (github.repo) parts.push(`${github.repo}@${github.branch || "main"}`);
+    if (github.lastRecordCount !== null && github.lastRecordCount !== undefined) {
+      parts.push(`${github.lastRecordCount} registro(s) no blob`);
+    }
+    if (github.lastCommitSha) parts.push(`commit ${String(github.lastCommitSha).slice(0, 7)}`);
+    if (github.lastSyncAt) parts.push(`última sync: ${formatDate(github.lastSyncAt)}`);
+    if (github.pending) parts.push("alterações pendentes");
+    if (github.lastError) parts.push(`erro: ${github.lastError}`);
+    return parts.join(" • ");
   }
 
   /* --------------------------------------------------------------- estado/dados */
@@ -1144,6 +1190,8 @@
     state.blobMissing = false;
     state.skipped = 0;
     state.activeScope = "bot";
+    state.github = null;
+    state.githubSyncing = false;
     const panel = $("admin-panel");
     if (panel) panel.replaceChildren();
     const tabs = $("admin-tabs");
@@ -1266,17 +1314,96 @@
       const prepared = prepareRecords(Array.isArray(data.records) ? data.records : []);
       state.serverRecords = prepared.records;
       state.serverSkipped = prepared.skipped;
+      state.github = data.github && typeof data.github === "object" ? data.github : null;
       state.serverLoaded = true;
       state.serverError = "";
     } catch (error) {
       state.serverLoaded = true;
       state.serverRecords = [];
       state.serverSkipped = 0;
+      state.github = null;
       const detail = error && error.message ? error.message : String(error);
       state.serverError =
         error && error.name === "AbortError"
           ? "tempo esgotado ao conectar ao servidor de login"
           : `falha ao carregar (${detail})`;
+    }
+  }
+
+  async function postAdminSync(apiBase, token) {
+    const response = await fetchWithTimeout(
+      `${apiBase}/api/admin/sync`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      },
+      30000
+    );
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    return { ok: response.ok, status: response.status, data };
+  }
+
+  async function syncGithubNow() {
+    if (!state.unlocked || !state.adminCreds || state.githubSyncing) return;
+    const apiBase = authApiBase();
+    if (!apiBase) return;
+    const syncButton = $("admin-sync");
+    const errorBox = $("admin-panel-error");
+    state.githubSyncing = true;
+    if (syncButton) {
+      syncButton.disabled = true;
+      syncButton.textContent = "Sincronizando...";
+    }
+    if (errorBox) {
+      errorBox.classList.add("hidden");
+      errorBox.textContent = "";
+    }
+    try {
+      let token = await ensureAdminToken(
+        apiBase,
+        state.adminCreds.username,
+        state.adminCreds.password
+      );
+      let result = await postAdminSync(apiBase, token);
+      if (result.status === 401) {
+        // Token administrativo expirado: renova uma vez com as credenciais em memória.
+        state.adminToken = "";
+        token = await ensureAdminToken(
+          apiBase,
+          state.adminCreds.username,
+          state.adminCreds.password
+        );
+        result = await postAdminSync(apiBase, token);
+      }
+      if (result.data && result.data.github && typeof result.data.github === "object") {
+        state.github = result.data.github;
+      }
+      if (!result.ok) {
+        const detail =
+          result.data && result.data.error ? result.data.error : `HTTP ${result.status}`;
+        throw new Error(detail);
+      }
+      // Recarrega os registros do servidor para refletir o status/contagem atualizados.
+      await fetchServerRecords({ refresh: true });
+    } catch (error) {
+      if (errorBox) {
+        errorBox.textContent = `Falha ao sincronizar com o GitHub: ${
+          error && error.message ? error.message : String(error)
+        }`;
+        errorBox.classList.remove("hidden");
+      }
+    } finally {
+      state.githubSyncing = false;
+      if (state.unlocked) {
+        refreshRecordState();
+        renderDashboard();
+      }
     }
   }
 
@@ -1334,6 +1461,7 @@
       state.serverRecords = [];
       state.serverSkipped = 0;
       state.serverError = "";
+      state.github = null;
       state.serverLoaded = false;
       state.serverConfigured = Boolean(authApiBase());
       state.adminCreds = { username, password };
@@ -1463,6 +1591,13 @@
           refreshButton.textContent = "Atualizar servidor";
           if (state.unlocked) refreshButton.disabled = !state.serverConfigured;
         }
+      });
+    }
+    const syncButton = $("admin-sync");
+    if (syncButton) {
+      syncButton.disabled = true;
+      syncButton.addEventListener("click", () => {
+        void syncGithubNow();
       });
     }
 

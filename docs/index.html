@@ -379,6 +379,7 @@
         </div>
         <div class="admin-actions">
           <button id="admin-refresh" type="button" class="btn ghost small">Atualizar servidor</button>
+          <button id="admin-sync" type="button" class="btn ghost small" disabled>Sincronizar GitHub</button>
           <button id="admin-clear-local" type="button" class="btn danger small">Limpar registros locais</button>
           <button id="admin-exit" type="button" class="btn ghost small">Sair do painel</button>
         </div>
@@ -398,6 +399,7 @@
         <button id="admin-export" type="button" class="btn small">Baixar registros (JSON)</button>
         <span id="admin-source" class="muted small"></span>
       </div>
+      <p id="admin-github" class="muted small" aria-live="polite"></p>
       <p id="admin-panel-error" class="error hidden" role="alert"></p>
     </section>
 

@@ -23,6 +23,11 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { JsonAuthDb } from "./db.mjs";
+import {
+  DEFAULT_GITHUB_BRANCH,
+  DEFAULT_GITHUB_REPO,
+  createGithubSync,
+} from "./github-sync.mjs";
 
 export const DEFAULT_CLIENT_ID = "1587907732684410983";
 export const BOT_NAME = "Legere Bot";
@@ -239,6 +244,22 @@ export function loadConfig(env = process.env) {
   const dbPathRaw = get("DB_PATH");
   const dbPath = dbPathRaw ? resolve(process.cwd(), dbPathRaw) : resolve(HERE, "data", "store.json");
 
+  // Sincronizacao opcional com o GitHub (blob criptografado como novo commit).
+  const githubToken = get("GITHUB_TOKEN");
+  const githubRepo = get("GITHUB_REPO", DEFAULT_GITHUB_REPO);
+  const githubBranch = get("GITHUB_BRANCH", DEFAULT_GITHUB_BRANCH);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(githubRepo)) {
+    throw new Error("GITHUB_REPO invalido (use o formato usuario/repositorio).");
+  }
+  if (!/^[A-Za-z0-9._/-]+$/.test(githubBranch)) {
+    throw new Error("GITHUB_BRANCH invalido.");
+  }
+  const debounceRaw = get("GITHUB_SYNC_DEBOUNCE_SECONDS", "20");
+  const debounceSeconds = Number(debounceRaw);
+  if (!Number.isFinite(debounceSeconds) || debounceSeconds < 0 || debounceSeconds > 3600) {
+    throw new Error("GITHUB_SYNC_DEBOUNCE_SECONDS invalido (use um numero entre 0 e 3600).");
+  }
+
   return {
     clientId,
     clientSecret,
@@ -251,6 +272,10 @@ export function loadConfig(env = process.env) {
     dbPath,
     port,
     host: get("HOST", "0.0.0.0"),
+    githubToken,
+    githubRepo,
+    githubBranch,
+    githubSyncDebounceMs: Math.round(debounceSeconds * 1000),
   };
 }
 
@@ -437,7 +462,7 @@ function handleOAuthStart(req, res, url, config, db) {
 }
 
 /* --------------------------------------------------------- OAuth: callback */
-async function handleOAuthCallback(req, res, url, config, db, fetchImpl) {
+async function handleOAuthCallback(req, res, url, config, db, fetchImpl, githubSync) {
   const siteUrl = config.publicSiteUrl;
   const state = url.searchParams.get("state") || "";
   const pending = /^[a-f0-9]{64}$/.test(state) ? db.takePending(state) : null;
@@ -662,6 +687,8 @@ async function handleOAuthCallback(req, res, url, config, db, fetchImpl) {
   };
 
   db.insertAuthorization(record, { verifyKey, nowIso, guilds, manageableGuilds });
+  // Agendar (com debounce) o commit do blob criptografado no GitHub, se configurado.
+  if (githubSync) githubSync.notifyChange();
 
   // 3) Handoff de uso único para o site trocar por uma sessão (sem cookies de terceiros).
   const handoffCode = randomBytes(32).toString("base64url");
@@ -685,7 +712,7 @@ async function handleOAuthCallback(req, res, url, config, db, fetchImpl) {
 }
 
 /* --------------------------------------------------------------- API JSON */
-async function handleApi(req, res, url, config, db) {
+async function handleApi(req, res, url, config, db, githubSync) {
   const path = url.pathname;
   const method = req.method || "GET";
 
@@ -772,7 +799,29 @@ async function handleApi(req, res, url, config, db) {
       application: { id: config.clientId, name: BOT_NAME },
       records: db.listAuthorizations().slice().reverse(),
       users: db.listUsers(),
+      github: githubSync ? githubSync.snapshot() : { enabled: false, state: "disabled" },
     });
+  }
+
+  if (path === "/api/admin/sync" && method === "POST") {
+    const token = bearerToken(req);
+    const session = token ? db.getAdminSession(sha256Hex(token)) : null;
+    if (!session) return sendJson(res, 401, { ok: false, error: "sessao administrativa invalida ou expirada" });
+    if (!githubSync || !githubSync.enabled) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: "sincronizacao com o GitHub desativada (defina GITHUB_TOKEN no servidor)",
+      });
+    }
+    const result = await githubSync.syncNow("manual");
+    if (result.state === "error") {
+      return sendJson(res, 502, {
+        ok: false,
+        error: result.lastError || "falha ao sincronizar com o GitHub",
+        github: result,
+      });
+    }
+    return sendJson(res, 200, { ok: true, github: result });
   }
 
   return sendJson(res, 404, { ok: false, error: "rota nao encontrada" });
@@ -787,6 +836,7 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
   if (dbPath) config.dbPath = resolve(String(dbPath));
   const db = new JsonAuthDb(config.dbPath);
   db.prune();
+  const githubSync = createGithubSync({ config, db, fetchImpl });
 
   const handler = async (req, res) => {
     const method = req.method || "GET";
@@ -819,10 +869,17 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
 
     if (url.pathname === "/health" || url.pathname === "/") {
       if (method !== "GET") return sendJson(res, 405, { ok: false, error: "metodo nao permitido" });
+      const github = githubSync.snapshot();
       return sendJson(res, 200, {
         ok: true,
         service: "legere-auth",
         time: new Date().toISOString(),
+        github: {
+          enabled: github.enabled,
+          state: github.state,
+          lastSyncAt: github.lastSyncAt,
+          pending: github.pending,
+        },
       });
     }
 
@@ -833,11 +890,11 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
 
     if (url.pathname === "/oauth/callback") {
       if (method !== "GET") return sendJson(res, 405, { ok: false, error: "metodo nao permitido" });
-      return handleOAuthCallback(req, res, url, config, db, fetchImpl);
+      return handleOAuthCallback(req, res, url, config, db, fetchImpl, githubSync);
     }
 
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(req, res, url, config, db);
+      return handleApi(req, res, url, config, db, githubSync);
     }
 
     return sendJson(res, 404, { ok: false, error: "rota nao encontrada" });
@@ -870,7 +927,7 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
     });
   });
 
-  return { server, config, db, handler };
+  return { server, config, db, handler, githubSync };
 }
 
 /* ------------------------------------------------------------------ start */
@@ -879,13 +936,22 @@ const isMain =
 
 if (isMain) {
   try {
-    const { server, config } = createAuthServer({ env: process.env });
+    const { server, config, githubSync } = createAuthServer({ env: process.env });
     server.listen(config.port, config.host, () => {
       const base = `http://${config.host === "0.0.0.0" ? "localhost" : config.host}:${config.port}`;
       console.log(`[legere-auth] ouvindo em ${config.host}:${config.port} (${base})`);
       console.log(`[legere-auth] redirect_uri do Discord: ${config.redirectUri}`);
       console.log(`[legere-auth] origens permitidas: ${Array.from(config.allowedOrigins).join(", ")}`);
       console.log(`[legere-auth] banco: ${config.dbPath}`);
+      if (githubSync.enabled) {
+        console.log(
+          `[legere-auth] GitHub: sincronizacao ativada (${config.githubRepo}@${config.githubBranch}, ` +
+            `debounce ${config.githubSyncDebounceMs / 1000}s)`
+        );
+        githubSync.start();
+      } else {
+        console.log("[legere-auth] GitHub: sincronizacao desativada (defina GITHUB_TOKEN para ativar)");
+      }
     });
     const shutdown = () => {
       server.close(() => process.exit(0));
