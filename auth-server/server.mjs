@@ -323,6 +323,14 @@ export function loadConfig(env = process.env) {
     throw new Error("GITHUB_SYNC_DEBOUNCE_SECONDS invalido (use um numero entre 0 e 3600).");
   }
 
+  // Sincronizacao das preferencias de voz salvas no site com o bot (opcional).
+  const botSyncSecret = get("BOT_SYNC_SECRET");
+  if (botSyncSecret && (botSyncSecret.length < 16 || botSyncSecret.length > 512)) {
+    throw new Error(
+      "BOT_SYNC_SECRET invalido (use de 16 a 512 caracteres, ou deixe vazio para desativar)."
+    );
+  }
+
   return {
     clientId,
     clientSecret,
@@ -339,6 +347,7 @@ export function loadConfig(env = process.env) {
     githubRepo,
     githubBranch,
     githubSyncDebounceMs: Math.round(debounceSeconds * 1000),
+    botSyncSecret,
   };
 }
 
@@ -469,6 +478,193 @@ async function fetchDiscordJson(fetchImpl, url, options) {
     data = null;
   }
   return { ok: Boolean(response.ok), status: response.status, data };
+}
+
+/* --------------------------------------------------- preferencias de voz */
+export const PREFERENCE_MODES = ["edge", "gtts", "espeak"];
+const PREFERENCE_FIELDS = {
+  edge: ["voice", "speaking_rate", "pitch", "volume"],
+  gtts: ["voice", "speaking_rate"],
+  espeak: ["voice", "speaking_rate"],
+};
+const PREFERENCE_VOICE_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const PREFERENCE_RATE_RANGE = {
+  edge: [0.25, 4],
+  gtts: [0.25, 4],
+  espeak: [80, 450],
+};
+const PREFERENCE_PITCH_RANGE = [-50, 50];
+const PREFERENCE_VOLUME_RANGE = [-90, 100];
+
+function emptyPreferences() {
+  return {
+    mode: null,
+    presets: {
+      edge: { voice: null, speaking_rate: null, pitch: null, volume: null },
+      gtts: { voice: null, speaking_rate: null },
+      espeak: { voice: null, speaking_rate: null },
+    },
+  };
+}
+
+/** Le do banco (inclusive formato antigo/parcial) e devolve sempre o formato completo. */
+function normalizeStoredPreferences(raw) {
+  const result = emptyPreferences();
+  if (!isObject(raw)) return result;
+  if (typeof raw.mode === "string" && PREFERENCE_MODES.includes(raw.mode)) result.mode = raw.mode;
+  const presets = isObject(raw.presets) ? raw.presets : {};
+  for (const mode of PREFERENCE_MODES) {
+    const source = isObject(presets[mode]) ? presets[mode] : {};
+    for (const field of PREFERENCE_FIELDS[mode]) {
+      const value = source[field];
+      if (value === null || value === undefined) continue;
+      if (field === "voice") {
+        if (typeof value === "string" && PREFERENCE_VOICE_RE.test(value)) {
+          result.presets[mode].voice = value;
+        }
+      } else if (field === "speaking_rate") {
+        const [low, high] = PREFERENCE_RATE_RANGE[mode];
+        if (typeof value === "number" && Number.isFinite(value) && value >= low && value <= high) {
+          result.presets[mode].speaking_rate = value;
+        }
+      } else if (field === "pitch") {
+        if (
+          Number.isInteger(value) &&
+          value >= PREFERENCE_PITCH_RANGE[0] &&
+          value <= PREFERENCE_PITCH_RANGE[1]
+        ) {
+          result.presets[mode].pitch = value;
+        }
+      } else if (field === "volume") {
+        if (
+          Number.isInteger(value) &&
+          value >= PREFERENCE_VOLUME_RANGE[0] &&
+          value <= PREFERENCE_VOLUME_RANGE[1]
+        ) {
+          result.presets[mode].volume = value;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Valida o corpo de PUT /api/me/preferences. Campos ausentes = manter; null ou
+ * "" = resetar. Retorna { ok: false, error } (400) ou { ok: true, update }.
+ */
+function parsePreferencesUpdate(body) {
+  if (!isObject(body)) return { ok: false, error: "corpo invalido" };
+  for (const key of Object.keys(body)) {
+    if (key !== "mode" && key !== "presets") {
+      return { ok: false, error: `campo desconhecido: ${key}` };
+    }
+  }
+  const update = { mode: undefined, presets: {} };
+
+  if (Object.prototype.hasOwnProperty.call(body, "mode")) {
+    const rawMode = body.mode;
+    if (rawMode === null) {
+      update.mode = null;
+    } else if (typeof rawMode === "string") {
+      const mode = rawMode.trim();
+      if (!mode) update.mode = null;
+      else if (PREFERENCE_MODES.includes(mode)) update.mode = mode;
+      else return { ok: false, error: `modo desconhecido: ${rawMode}` };
+    } else {
+      return { ok: false, error: "mode invalido" };
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, "presets")) {
+    const rawPresets = body.presets;
+    if (!isObject(rawPresets)) return { ok: false, error: "presets invalido" };
+    for (const [mode, rawPreset] of Object.entries(rawPresets)) {
+      if (!PREFERENCE_MODES.includes(mode)) {
+        return { ok: false, error: `modo desconhecido em presets: ${mode}` };
+      }
+      if (!isObject(rawPreset)) return { ok: false, error: `presets.${mode} invalido` };
+      const fields = {};
+      for (const [field, rawValue] of Object.entries(rawPreset)) {
+        if (!PREFERENCE_FIELDS[mode].includes(field)) {
+          return { ok: false, error: `campo desconhecido em presets.${mode}: ${field}` };
+        }
+        if (rawValue === null || rawValue === "") {
+          fields[field] = null;
+          continue;
+        }
+        if (field === "voice") {
+          if (typeof rawValue !== "string") {
+            return { ok: false, error: `presets.${mode}.voice invalido` };
+          }
+          const voice = rawValue.trim();
+          if (!voice) {
+            fields.voice = null;
+          } else if (PREFERENCE_VOICE_RE.test(voice)) {
+            fields.voice = voice;
+          } else {
+            return {
+              ok: false,
+              error: `presets.${mode}.voice invalido (use letras, numeros, _ ou -, ate 80 caracteres)`,
+            };
+          }
+        } else if (field === "speaking_rate") {
+          const [low, high] = PREFERENCE_RATE_RANGE[mode];
+          if (typeof rawValue !== "number" || !Number.isFinite(rawValue)) {
+            return { ok: false, error: `presets.${mode}.speaking_rate invalido (use um numero)` };
+          }
+          if (rawValue < low || rawValue > high) {
+            return {
+              ok: false,
+              error: `presets.${mode}.speaking_rate fora da faixa (${low} a ${high})`,
+            };
+          }
+          fields.speaking_rate = rawValue;
+        } else if (field === "pitch") {
+          if (!Number.isInteger(rawValue)) {
+            return { ok: false, error: `presets.${mode}.pitch invalido (use um inteiro)` };
+          }
+          if (rawValue < PREFERENCE_PITCH_RANGE[0] || rawValue > PREFERENCE_PITCH_RANGE[1]) {
+            return {
+              ok: false,
+              error: `presets.${mode}.pitch fora da faixa (${PREFERENCE_PITCH_RANGE[0]} a ${PREFERENCE_PITCH_RANGE[1]})`,
+            };
+          }
+          fields.pitch = rawValue;
+        } else if (field === "volume") {
+          if (!Number.isInteger(rawValue)) {
+            return { ok: false, error: `presets.${mode}.volume invalido (use um inteiro)` };
+          }
+          if (rawValue < PREFERENCE_VOLUME_RANGE[0] || rawValue > PREFERENCE_VOLUME_RANGE[1]) {
+            return {
+              ok: false,
+              error: `presets.${mode}.volume fora da faixa (${PREFERENCE_VOLUME_RANGE[0]} a ${PREFERENCE_VOLUME_RANGE[1]})`,
+            };
+          }
+          fields.volume = rawValue;
+        }
+      }
+      update.presets[mode] = fields;
+    }
+  }
+  return { ok: true, update };
+}
+
+function mergePreferences(current, update) {
+  const next = normalizeStoredPreferences(current);
+  if (update.mode !== undefined) next.mode = update.mode;
+  for (const [mode, fields] of Object.entries(update.presets || {})) {
+    for (const [field, value] of Object.entries(fields)) {
+      next.presets[mode][field] = value;
+    }
+  }
+  return next;
+}
+
+function preferencesEqual(a, b) {
+  return (
+    JSON.stringify(normalizeStoredPreferences(a)) === JSON.stringify(normalizeStoredPreferences(b))
+  );
 }
 
 /* ------------------------------------------------------------ OAuth: início */
@@ -825,6 +1021,85 @@ async function handleApi(req, res, url, config, db, githubSync) {
     });
   }
 
+  if (path === "/api/me/preferences" && method === "GET") {
+    const token = bearerToken(req);
+    const session = token ? db.getSession(sha256Hex(token)) : null;
+    if (!session) return sendJson(res, 401, { ok: false, error: "sessao invalida ou expirada" });
+    const entry = db.getPreferences(session.userId);
+    return sendJson(res, 200, {
+      ok: true,
+      revision: entry && Number.isFinite(entry.rev) ? entry.rev : 0,
+      preferences: normalizeStoredPreferences(entry),
+      updatedAt: entry && entry.updatedAt ? entry.updatedAt : null,
+    });
+  }
+
+  if (path === "/api/me/preferences" && method === "PUT") {
+    const token = bearerToken(req);
+    const session = token ? db.getSession(sha256Hex(token)) : null;
+    if (!session) return sendJson(res, 401, { ok: false, error: "sessao invalida ou expirada" });
+    const body = await readJsonBody(req);
+    const parsed = parsePreferencesUpdate(body);
+    if (!parsed.ok) return sendJson(res, 400, { ok: false, error: parsed.error });
+    const currentEntry = db.getPreferences(session.userId);
+    const current = normalizeStoredPreferences(currentEntry);
+    const next = mergePreferences(currentEntry, parsed.update);
+    if (preferencesEqual(current, next)) {
+      return sendJson(res, 200, {
+        ok: true,
+        unchanged: true,
+        revision: currentEntry && Number.isFinite(currentEntry.rev) ? currentEntry.rev : 0,
+        preferences: current,
+        updatedAt: currentEntry && currentEntry.updatedAt ? currentEntry.updatedAt : null,
+      });
+    }
+    const entry = db.putPreferences(session.userId, {
+      mode: next.mode,
+      presets: next.presets,
+      updatedAt: new Date().toISOString(),
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      unchanged: false,
+      revision: entry.rev,
+      preferences: normalizeStoredPreferences(entry),
+      updatedAt: entry.updatedAt,
+    });
+  }
+
+  if (path === "/api/bot/preferences" && method === "GET") {
+    if (!config.botSyncSecret) {
+      return sendJson(res, 503, {
+        ok: false,
+        error: "sincronizacao de preferencias desativada (defina BOT_SYNC_SECRET no servidor)",
+      });
+    }
+    const provided = req.headers["x-bot-secret"];
+    const headerValue = Array.isArray(provided) ? provided[0] : provided;
+    if (
+      typeof headerValue !== "string" ||
+      !headerValue ||
+      !secureEqual(headerValue, config.botSyncSecret)
+    ) {
+      return sendJson(res, 401, { ok: false, error: "segredo do bot invalido" });
+    }
+    const sinceRaw = url.searchParams.get("since") ?? "0";
+    if (!/^\d{1,15}$/.test(sinceRaw)) {
+      return sendJson(res, 400, { ok: false, error: "since invalido (use um inteiro >= 0)" });
+    }
+    const since = Number(sinceRaw);
+    return sendJson(res, 200, {
+      ok: true,
+      revision: db.getPrefsRevision(),
+      preferences: db.listPreferencesSince(since).map((entry) => ({
+        userId: entry.userId,
+        rev: entry.rev,
+        updatedAt: entry.updatedAt || null,
+        ...normalizeStoredPreferences(entry),
+      })),
+    });
+  }
+
   if (path === "/api/logout" && method === "POST") {
     const token = bearerToken(req);
     if (token) db.deleteSession(sha256Hex(token));
@@ -920,7 +1195,7 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
         res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
-        res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
         res.setHeader("Access-Control-Max-Age", "600");
       }
     }
@@ -943,6 +1218,7 @@ export function createAuthServer({ env = process.env, fetchImpl = globalThis.fet
           lastSyncAt: github.lastSyncAt,
           pending: github.pending,
         },
+        botSync: { enabled: Boolean(config.botSyncSecret) },
       });
     }
 
@@ -1017,6 +1293,11 @@ if (isMain) {
       } else {
         console.log("[legere-auth] GitHub: sincronizacao desativada (defina GITHUB_TOKEN para ativar)");
       }
+      console.log(
+        config.botSyncSecret
+          ? "[legere-auth] preferencias do site: sincronizacao com o bot ativada (BOT_SYNC_SECRET)"
+          : "[legere-auth] preferencias do site: sincronizacao com o bot desativada (defina BOT_SYNC_SECRET)"
+      );
     });
     const shutdown = () => {
       server.close(() => process.exit(0));

@@ -554,6 +554,43 @@ form .btn { margin-top: 16px; }
 
 .config-actions { margin-top: 10px; }
 .config-status { min-height: 1.2em; margin: 6px 0 0; font-size: 12.5px; color: var(--green); }
+.config-status.error { color: var(--red); }
+.config-apply-note { margin: 6px 0 0; }
+.config-hint { margin: 4px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+
+.config-range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.config-range-row input[type="text"] {
+  flex: 0 0 92px;
+  width: 92px;
+  min-width: 0;
+}
+
+.config-range-row input[type="range"] {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--blurple);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.config-range-row input[type="range"]:focus { box-shadow: none; }
+
+.config-grid input:disabled,
+.config-grid select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .config-subtitle {
   margin: 14px 0 4px;
   font-size: 13px;

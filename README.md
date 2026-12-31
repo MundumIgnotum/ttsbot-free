@@ -109,6 +109,9 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `SUPPORT_SERVER_INVITE` | vazio | Convite do servidor de suporte exibido em rodapés. |
 | `LOG_LEVEL` | `INFO` | Nível de log (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `EDGE_VOICES_REFRESH_HOURS` | `24` | A cada quantas horas atualizar a lista de vozes Edge (`0` = nunca, usa a lista embutida). |
+| `AUTH_SERVER_URL` | vazio | Opcional — URL pública do servidor de login (`auth-server/`, ex.: `https://legere-auth.wispbyte.app`). Com ela e `BOT_SYNC_SECRET`, o bot busca as preferências aplicadas pelo site. |
+| `BOT_SYNC_SECRET` | vazio | Opcional — segredo compartilhado com o `auth-server/` (16 a 512 caracteres, o mesmo valor dos dois lados). Sem ele (ou com menos de 16 caracteres) a sincronização de preferências fica desligada. |
+| `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional — intervalo entre consultas ao servidor de login (5 a 3600 s). |
 | `DISCORD_CLIENT_ID` | vazio | Opcional — Client ID do aplicativo (usado só como referência; o site em `docs/` já tem o ID público embutido). |
 | `DISCORD_CLIENT_SECRET` | vazio | Opcional — **secreto**, apenas para uso no servidor. **Nunca** coloque no site/frontend (o site usa PKCE e não precisa dele). |
 | `DISCORD_PUBLIC_KEY` | vazio | Opcional — chave pública do aplicativo (interações HTTP). **Nunca** coloque no frontend. |
@@ -156,6 +159,7 @@ Arquivos do site:
 | `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, código de verificação, comandos do bot, formulário do configurador, histórico de logins e detalhes do admin). |
 | `docs/app.js` | OAuth2 com PKCE (modo estático) ou redirecionamento para o servidor de login, chamadas à API do Discord, registro das permissões aceitas e dados detalhados do perfil (para o admin), `verify_key` estável, convite do bot com servidor escolhido, configurador do bot e preferências locais. |
 | `docs/auth-config.js` | Configuração do servidor de login opcional: `apiBase` vazio (`""`) = modo estático; preenchido = usa `auth-server/`. Nunca coloque Client Secret aqui. |
+| `docs/voices-data.js` | Catálogo estático gerado por `scripts/build_site_catalog.py` (modos, limites, 309 vozes Edge, idiomas gTTS, vozes eSpeak e idiomas de tradução). Não edite à mão; o site carrega antes de `app.js`. |
 | `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão, aba **logins** (histórico), bloco “Dados completos do perfil (admin)”, carregamento automático dos registros do servidor de login (`/api/admin/login` + `/api/admin/records`) e status/botão **Sincronizar GitHub** (`POST /api/admin/sync`). |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
 | `docs/admin-data.enc.json` | Gerado por `scripts/build_admin_data.mjs`: registros cifrados com AES-256-GCM. |
@@ -241,8 +245,16 @@ Depois de entrar com o Discord, o perfil mostra o essencial da conta e as seçõ
   `guilds`) enquanto não houver uma consulta nova. O botão **“Adicionar o Legere Bot ao meu servidor”** da tela “Conectar com
   o Discord” continua disponível para quem ainda não entrou (nesse caso, o Discord pede para escolher o servidor).
 
-O configurador **“Configurar o Legere Bot”**, logo abaixo, monta comandos `/set` prontos para colar no canal do Discord do
-servidor:
+O configurador **“Configurar o Legere Bot”**, logo abaixo, permite escolher modo de voz, idioma/voz, velocidade, tom, volume e
+demais opções em selects e sliders (catálogo em `docs/voices-data.js`) e oferece **dois caminhos**:
+
+1. **Aplicar pelo site** — quando o servidor de login está conectado (`docs/auth-config.js` com `apiBase`) e o utilizador entrou
+   com o Discord. O site envia `PUT /api/me/preferences` ao `auth-server/`, que guarda as preferências pessoais do utilizador; o
+   Legere Bot as busca em `GET /api/bot/preferences` em até ~20 segundos (veja [Servidor de login opcional](#servidor-de-login-opcional-auth-server)).
+2. **Comandos `/set`** — em qualquer modo (inclusive no site estático, sem backend), o configurador continua montando comandos
+   `/set` prontos para colar no canal do Discord do servidor.
+
+Detalhes:
 
 - **Servidor:** o seletor lista somente servidores em que o utilizador pode aplicar configurações segundo `GET /users/@me/guilds`
   (proprietário do servidor, permissão **Administrador** ou **Gerenciar Servidor**). Sem o escopo `guilds` (por exemplo, quem só
@@ -250,21 +262,46 @@ servidor:
 - **Configurações do servidor:** `command_prefix` → `/set command_prefix prefix:<valor>`, `required_prefix` →
   `/set required_prefix tts_prefix:<valor>`, `server_mode` → `/set server_mode mode:<edge|gtts|espeak>`, `server_voice` →
   `/set server_voice voice:<valor>`, `xsaid`, `autojoin`, `botignore`, `require_voice`, `audience_ignore`, `text_in_voice`,
-  `skip_emoji` e `translation` → `/set <nome> value:true|false`, `translation_lang` → `/set translation_lang target_lang:<valor>`,
-  `msg_length` → `/set msg_length seconds:<valor>`, `char_limit` / `queue_limit` → `/set <nome> value:<valor>` e
-  `repeated_characters` → `/set repeated_characters value:<valor>`.
-- **Preferências pessoais:** `voice` → `/set voice voice:<valor>`, `mode` → `/set mode mode:<edge|gtts|espeak>`,
-  `speaking_rate` → `/set speaking_rate speaking_rate:<valor>`, tom/volume → `/set voice_tuning pitch value:<valor>` e
-  `/set voice_tuning volume value:<valor>` (somente modo Edge; −50 a 50 Hz e −90 a 100%), e `nick` → `/set nick nickname:<valor>`.
+  `skip_emoji` e `translation` → `/set <nome> value:true|false`, `translation_lang` → `/set translation_lang target_lang:<valor>`
+  (select com os idiomas do catálogo), `msg_length` → `/set msg_length seconds:<valor>`, `char_limit` / `queue_limit` →
+  `/set <nome> value:<valor>` e `repeated_characters` → `/set repeated_characters value:<valor>`.
+- **Preferências pessoais por modo:** o configurador mantém um preset separado para `edge`, `gtts` e `espeak` (voz/idioma,
+  velocidade, e tom/volume só no `edge`). O seletor de modo pessoal (`mode`) tem a opção “Manter como está (padrão do servidor)”;
+  cada modo mostra os seus próprios campos:
+  - **Idioma/voz:** o filtro de idioma lista as localidades do modo (142 no Edge, 69 idiomas no gTTS, códigos do eSpeak); no Edge
+    ele escolhe a primeira voz daquela localidade (ou a padrão `en-US-AriaNeural` se for a localidade dela) e depois você pode
+    trocar a voz no select; no gTTS/eSpeak o filtro define a própria voz (código do idioma). A primeira opção é sempre
+    “Usar padrão do servidor (voz padrão do modo)”.
+  - **Velocidade (`speaking_rate`):** campo de texto + slider com a faixa do modo (`edge`/`gtts`: 0.25 a 4.0, passo 0.05,
+    1 = normal; `espeak`: 80 a 450 palavras por minuto, passo 5).
+  - **Tom (`pitch`):** inteiro de −50 a 50 Hz, só no modo `edge` (some e desabilita em `gtts`/`espeak`).
+  - **Volume (`volume`):** inteiro de −90 a 100%, só no modo `edge`.
+  - **Apelido:** `nick` → `/set nick nickname:<valor>`.
+  - Os campos pessoais geram `/set mode mode:<valor>`, `/set voice voice:<valor>`, `/set speaking_rate speaking_rate:<valor>`,
+    `/set voice_tuning pitch value:<valor>`, `/set voice_tuning volume value:<valor>` (somente `edge`) e `/set nick nickname:<valor>`.
+- **Aplicar pelo site:** o botão **Aplicar pelo site** (habilitado só no modo servidor de login com sessão ativa) valida os campos
+  com as mesmas regras do `auth-server/` (voz existente no catálogo do modo, faixas, inteiros) e envia só o modo (se escolhido) e o
+  preset do modo em edição em `PUT /api/me/preferences`. Campos vazios de um preset já gerenciado pelo servidor são enviados como
+  `null` (reset); num preset ainda não definido no servidor só os campos preenchidos são enviados. Mensagens exibidas:
+  `Preferências aplicadas pelo site (revisão N). O bot aplica em até ~20 segundos.`,
+  `Preferências já estavam iguais no servidor (revisão N).`, `Nenhuma alteração para aplicar.` ou o erro retornado. Se a rota ainda
+  não existir no servidor (404) o configurador continua funcionando para gerar `/set`. No modo estático, o botão fica desabilitado
+  com a nota “Modo estático: o site não envia preferências ao bot...”. Ao carregar o perfil no modo servidor de login, o site busca
+  `GET /api/me/preferences` e sobrepõe o preset de cada modo que já tenha valores no servidor.
 - Valores com espaço são colocados entre aspas (`"..."`) nos comandos gerados. Cada comando tem botão **Copiar** e há o botão
   **Copiar todos os comandos**.
 - **Preferências locais:** os campos preenchidos podem ser salvos no `localStorage` (`legere.botconfig.v1`), separados por
-  `${userId}|${guildId || "global"}`; trocar o servidor no seletor carrega as preferências salvas daquele contexto e **Limpar
-  preferências** remove apenas as do contexto atual.
-- **Limite do site estático:** o site não tem backend e **não altera o banco de dados do bot diretamente**. Ele apenas gera os
-  comandos `/set`; o Legere Bot aplica cada configuração quando o utilizador os envia no Discord (por isso as opções de servidor
-  exigem que o utilizador tenha permissão de Administrador/Gerenciar Servidor no Discord). Use `/settings` para conferir os valores
-  atuais e `/setup` para escolher o canal de texto.
+  `${userId}|${guildId || "global"}`, junto com o mapa `config-presets` (presets por modo) e as chaves planas do modo em edição
+  (compatibilidade). Trocar o servidor no seletor carrega as preferências salvas daquele contexto e **Limpar preferências** remove
+  apenas as do contexto atual.
+- **Limite honesto:** no modo estático o site não tem backend e **não altera o banco de dados do bot diretamente** — só gera os
+  comandos `/set`, que o Legere Bot aplica quando o utilizador os envia no Discord (por isso as opções de servidor exigem permissão
+  de Administrador/Gerenciar Servidor). Com o servidor de login conectado e `AUTH_SERVER_URL`/`BOT_SYNC_SECRET` no bot, o botão
+  **Aplicar pelo site** envia as preferências pessoais de voz diretamente ao bot. Use `/settings` para conferir os valores atuais e
+  `/setup` para escolher o canal de texto.
+- **Catálogo do site:** `docs/voices-data.js` é gerado a partir de `ttsbot/catalog.py` e `ttsbot/data/edge_voices.json` por
+  `python scripts/build_site_catalog.py` (use `--check` para falhar se estiver desatualizado; há teste em `tests/test_site_catalog.py`).
+  Ao mudar limites ou a lista de vozes no bot, rode o script e faça commit do arquivo gerado.
 
 ### Escopos exibidos no painel admin
 
@@ -358,7 +395,12 @@ perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
   `https://discord.com/api/oauth2/token` com `client_id` + `client_secret` + `code_verifier`, consulta `/users/@me`,
   `/oauth2/@me` e `/users/@me/guilds` se `guilds` foi concedido, gera `verify_key` estável e grava no banco JSON) → redireciona ao
   site com `?auth=ok&handoff=...` (código de uso único válido por 2 minutos).
-- API do site: `POST /api/handoff` (código → sessão de 12h), `GET /api/me`, `POST /api/logout`.
+- API do site: `POST /api/handoff` (código → sessão de 12h), `GET /api/me`, `POST /api/logout` e
+  `GET`/`PUT /api/me/preferences` (preferências de voz do utilizador: `mode`, `presets.edge`, `presets.gtts`, `presets.espeak`).
+- API do bot: `GET /api/bot/preferences?since=<rev>` com o cabeçalho `X-Bot-Secret` igual a `BOT_SYNC_SECRET` (16 a 512
+  caracteres, o mesmo valor no bot e no servidor). Devolve só as preferências alteradas desde `rev`; sem `BOT_SYNC_SECRET`
+  configurado responde `503` (`/health` mostra `botSync: { enabled }`). CORS libera também `PUT` para permitir o botão
+  **Aplicar pelo site**.
 - API admin: `POST /api/admin/login` (mesmas credenciais admin do site, token de 8h), `GET /api/admin/records`
   (inclui o status `github`) e `POST /api/admin/sync` (força a sincronização imediata com o GitHub).
 - **GitHub sync (opcional):** com `GITHUB_TOKEN` (PAT fine-grained com **Contents: Read and write** neste repositório),
@@ -378,8 +420,14 @@ perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
 - **Ativar no site:** publique o servidor (ex.: segundo servidor Node no Wispbyte, Railway, Render, Fly.io ou VPS), cadastre
   `https://SEU_BACKEND/oauth/callback` em **OAuth2 → Redirects**, copie `.env.example` para `.env`/variáveis do host
   (`DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `ALLOWED_ORIGINS`,
-  `DB_PATH`, `PORT`/`SERVER_PORT`) e coloque a URL pública em `docs/auth-config.js` (`apiBase`, sem barra no final). Para voltar ao
-  modo estático, deixe `apiBase: ""`.
+  `DB_PATH`, `PORT`/`SERVER_PORT`, e opcionalmente `BOT_SYNC_SECRET`) e coloque a URL pública em `docs/auth-config.js`
+  (`apiBase`, sem barra no final). Para voltar ao modo estático, deixe `apiBase: ""`.
+- **Preferências de voz pelo site (bot → auth-server):** cada utilizador logado pode usar **Aplicar pelo site**; o `auth-server/`
+  guarda as preferências no banco JSON (`preferences[userId]` + `meta.prefsRevision`) e o bot as busca a cada
+  `AUTH_SYNC_INTERVAL_SECONDS` (padrão 20 s) com `AUTH_SERVER_URL` + `BOT_SYNC_SECRET` (o mesmo `BOT_SYNC_SECRET` do servidor).
+  O bot aplica no SQLite local (`user_voice`/`userinfo.voice_mode`) com as mesmas regras de `resolve_profile`; o cursor fica em
+  `meta.prefs_sync_revision` e não avança em erro de rede/HTTP. Sem essas variáveis no bot, a sincronização fica desligada e os
+  comandos `/set` continuam sendo a forma de aplicar.
 - **Nunca** faça commit do `.env` nem do Client Secret. Se o host apagar arquivos a cada reinício, use disco/volume persistente
   para o banco. Guia completo: [`auth-server/README.md`](auth-server/README.md).
 

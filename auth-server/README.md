@@ -19,7 +19,11 @@ enviá-los **automaticamente** para o painel administrativo do site:
 - Opcionalmente (**GitHub sync**, com `GITHUB_TOKEN`), criptografa os registros no
   mesmo formato de `docs/admin-data.enc.json` e cria **um commit** no repositório
   alterando apenas esse blob — o site no GitHub Pages passa a exibir os novos
-  registros sem ninguém rodar o gerador manualmente.
+  registros sem ninguém rodar o gerador manualmente;
+- Guarda as **preferências de voz** de cada utilizador definidas no configurador do
+  site (**Aplicar pelo site**: modo, voz, velocidade, tom e volume) e as entrega ao
+  bot em `GET /api/bot/preferences` (protegido por `X-Bot-Secret`), para o Legere Bot
+  aplicar em até ~20 segundos sem precisar digitar `/set` no Discord.
 
 O site continua funcionando **sem** este servidor (modo estático com PKCE no
 navegador). O servidor só é usado quando `docs/auth-config.js` tem `apiBase`
@@ -54,6 +58,7 @@ host). **Nunca faça commit do `.env` nem do Client Secret.**
 | `GITHUB_REPO` | não | Repositório do blob. Padrão `MundumIgnotum/ttsbot-free`. |
 | `GITHUB_BRANCH` | não | Branch do blob. Padrão `main`. |
 | `GITHUB_SYNC_DEBOUNCE_SECONDS` | não | Segundos sem novas alterações antes do commit automático (0 a 3600; padrão `20`). |
+| `BOT_SYNC_SECRET` | não | Segredo compartilhado com o bot (16 a 512 caracteres; o mesmo `BOT_SYNC_SECRET` do `.env` do bot). Sem ele `GET /api/bot/preferences` responde `503` e o health mostra `botSync.enabled: false`. |
 
 `PUBLIC_SITE_URL` e a origem dela são adicionadas automaticamente a
 `ALLOWED_ORIGINS`. Para desenvolvimento local, `http://localhost:8000` e
@@ -116,7 +121,9 @@ Wispbyte escolhendo a imagem **Node.js** (Node 18+):
    `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `ALLOWED_ORIGINS` e `DB_PATH=auth-server/data/store.json`
    (ou `DB_PATH=data/store.json`, conforme a pasta onde o processo inicia).
    Para ativar o GitHub sync, cadastre também `GITHUB_TOKEN` (e, se quiser mudar,
-   `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_SYNC_DEBOUNCE_SECONDS`).
+   `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_SYNC_DEBOUNCE_SECONDS`). Para o site
+   enviar preferências de voz ao bot, cadastre `BOT_SYNC_SECRET` com o mesmo valor
+   usado no servidor do bot (16 a 512 caracteres, ex.: `openssl rand -hex 32`).
    Se o painel do host não permitir criar variáveis personalizadas, envie um
    arquivo `.env` (modelo em `.env.example`) pela página **Files** para a pasta
    `auth-server/` do servidor: ele é lido ao iniciar e não precisa estar no Git.
@@ -207,15 +214,58 @@ Observações:
 - O token nunca é gravado no banco nem devolvido pela API; só vai no cabeçalho
   `Authorization` das chamadas à API do GitHub.
 
+## 6. Preferências de voz: site → bot
+
+O configurador do site permite escolher **modo, voz, velocidade, tom e volume** e
+aplicar com o botão **Aplicar pelo site** (além de continuar gerando os comandos
+`/set` para copiar). O caminho é:
+
+1. O site (logado, com sessão Bearer) envia `PUT /api/me/preferences` com
+   `{ mode?, presets?: { edge?: {...}, gtts?: {...}, espeak?: {...} } }`. Campos
+   omitidos são mantidos; `null` (ou `""`) reseta o campo. O servidor valida,
+   mescla e responde `{ ok, unchanged, revision, preferences, updatedAt }`.
+2. O banco guarda `preferences[userId] = { userId, rev, mode, presets, updatedAt }` e
+   um contador global `meta.prefsRevision`, incrementado **somente quando algo muda**.
+3. O bot consulta `GET /api/bot/preferences?since=<rev>` a cada
+   `AUTH_SYNC_INTERVAL_SECONDS` (padrão 20 s) com o cabeçalho
+   `X-Bot-Secret: <BOT_SYNC_SECRET>` e recebe só as entradas com `rev > since`
+   (`{ ok, revision, preferences: [...] }`), aplicando no SQLite local do bot.
+
+Validação (no site e no servidor):
+
+- `mode`: `edge`, `gtts`, `espeak` ou `null`;
+- `voice`: `^[A-Za-z0-9_-]{1,80}$` (o site ainda confere se a voz existe no catálogo
+  do modo);
+- `speaking_rate`: número finito; `edge`/`gtts` de `0.25` a `4`; `espeak` de `80` a
+  `450` (palavras por minuto);
+- `pitch`: inteiro de `-50` a `50` (somente `edge`);
+- `volume`: inteiro de `-90` a `100` (somente `edge`).
+
+Observações:
+
+- A rota do bot fica **desativada** (responde `503`) enquanto `BOT_SYNC_SECRET` não
+  estiver definido; com segredo errado responde `401`. O segredo precisa ter de 16
+  a 512 caracteres (o servidor se recusa a iniciar com um valor inválido).
+- `GET /health` mostra `botSync: { enabled }` e `GET /api/admin/records` não expõe
+  o segredo.
+- CORS permite também `PUT` nas origens de `ALLOWED_ORIGINS` (usado por
+  `PUT /api/me/preferences`).
+- No bot, configure `AUTH_SERVER_URL` (ex.: `https://legere-auth.wispbyte.app`) e o
+  mesmo `BOT_SYNC_SECRET`; sem isso os comandos `/set` continuam funcionando mas o
+  botão **Aplicar pelo site** não chega ao bot.
+
 ## Rotas
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| `GET` | `/` ou `/health` | Verificação de saúde. |
+| `GET` | `/` ou `/health` | Verificação de saúde (inclui `botSync: { enabled }` e `github: { enabled, state, lastSyncAt, pending }`). |
 | `GET` | `/oauth/login` | Inicia o OAuth (`flow=login\|bot_invite`, `return_to`, `guild_id`, `guild_name`). Redireciona para o Discord. |
 | `GET` | `/oauth/callback` | Callback cadastrado no Developer Portal; valida `state`/`iss`, troca o código e grava o registro. |
 | `POST` | `/api/handoff` | Troca o código de handoff por uma sessão (`{ code }`). |
 | `GET` | `/api/me` | Perfil/registro da sessão atual (`Authorization: Bearer <token>`). |
+| `GET` | `/api/me/preferences` | Preferências de voz do utilizador da sessão (`{ ok, revision, preferences, updatedAt }`). |
+| `PUT` | `/api/me/preferences` | Mescla/valida e grava as preferências de voz do utilizador da sessão (só incrementa a revisão se mudar). |
+| `GET` | `/api/bot/preferences?since=<rev>` | Mudanças de preferências desde `<rev>` para o bot (`X-Bot-Secret: <BOT_SYNC_SECRET>`); `503` sem segredo configurado, `401` com segredo errado, `400` com `since` inválido. |
 | `POST` | `/api/logout` | Invalida a sessão atual. |
 | `POST` | `/api/admin/login` | Login administrativo (`{ username, password }`) → token de 8 horas. |
 | `GET` | `/api/admin/records` | Lista todos os registros, utilizadores e o status do GitHub sync (token administrativo). |

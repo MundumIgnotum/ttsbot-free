@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +61,10 @@ class Config:
     support_server_invite: str | None = None
     log_level: str = "INFO"
     edge_refresh_hours: float = 24.0
+    # Sincronizacao das preferencias de voz salvas no site (auth-server/).
+    auth_server_url: str | None = None
+    bot_sync_secret: str | None = None
+    auth_sync_interval_seconds: float = 20.0
 
     @property
     def cache_dir(self) -> Path:
@@ -93,6 +98,14 @@ class Config:
         espeak_path = os.getenv("ESPEAK_PATH", "").strip() or None
         support_invite = os.getenv("SUPPORT_SERVER_INVITE", "").strip() or None
 
+        auth_server_url = os.getenv("AUTH_SERVER_URL", "").strip().rstrip("/") or None
+        bot_sync_secret_raw = os.getenv("BOT_SYNC_SECRET", "").strip()
+        bot_sync_secret = bot_sync_secret_raw if len(bot_sync_secret_raw) >= 16 else None
+        sync_interval = _parse_float(os.getenv("AUTH_SYNC_INTERVAL_SECONDS"), 20.0)
+        if not math.isfinite(sync_interval):
+            sync_interval = 20.0
+        sync_interval = min(3600.0, max(5.0, sync_interval))
+
         return cls(
             token=os.getenv("DISCORD_TOKEN", "").strip(),
             bot_name=os.getenv("BOT_NAME", "").strip() or "Legere Bot",
@@ -106,4 +119,7 @@ class Config:
             support_server_invite=support_invite,
             log_level=(os.getenv("LOG_LEVEL", "INFO").strip() or "INFO").upper(),
             edge_refresh_hours=max(0.0, _parse_float(os.getenv("EDGE_VOICES_REFRESH_HOURS"), 24.0)),
+            auth_server_url=auth_server_url,
+            bot_sync_secret=bot_sync_secret,
+            auth_sync_interval_seconds=sync_interval,
         )

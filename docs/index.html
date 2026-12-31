@@ -157,9 +157,12 @@
       <section id="bot-config-box" class="box config-box">
         <h3>Configurar o Legere Bot</h3>
         <p class="muted small">
-          Monte os comandos <code>/set</code> com as opções abaixo e cole-os no Discord do servidor.
-          O site não altera o bot diretamente: o Legere Bot aplica cada comando quando você o envia.
-          Use <code>/settings</code> para ver os valores atuais e <code>/setup</code> para escolher o
+          Escolha o modo de voz, o idioma/voz, a velocidade, o tom e o volume nas opções abaixo.
+          Com o servidor de login conectado, use <strong>Aplicar pelo site</strong> para enviar as
+          preferências pessoais ao bot (ele busca as mudanças em até ~20 segundos) ou
+          <strong>Salvar</strong> para guardá-las neste navegador. Em qualquer caso, o site também
+          monta os comandos <code>/set</code> prontos para colar no Discord do servidor. Use
+          <code>/settings</code> para ver os valores atuais e <code>/setup</code> para escolher o
           canal de texto.
         </p>
 
@@ -257,7 +260,9 @@
             </div>
             <div>
               <label for="config-translation-lang">Idioma da tradução <code>translation_lang</code></label>
-              <input id="config-translation-lang" type="text" maxlength="20" placeholder="ex.: pt, en, es" autocomplete="off" spellcheck="false">
+              <select id="config-translation-lang">
+                <option value="">Manter como está</option>
+              </select>
             </div>
             <div>
               <label for="config-msg-length">Tempo máximo por mensagem <code>msg_length</code></label>
@@ -278,33 +283,51 @@
           </div>
         </details>
 
-        <details class="config-group">
-          <summary>Suas preferências pessoais (voz)</summary>
+        <details class="config-group" open>
+          <summary>Suas preferências pessoais (modo, voz, velocidade, tom e volume)</summary>
           <div class="config-grid">
-            <div>
-              <label for="config-voice">Sua voz <code>voice</code></label>
-              <input id="config-voice" type="text" maxlength="80" placeholder="ex.: pt-BR-FranciscaNeural (veja /voices)" autocomplete="off" spellcheck="false">
-            </div>
             <div>
               <label for="config-mode">Seu modo de voz <code>mode</code></label>
               <select id="config-mode">
-                <option value="">Manter como está</option>
-                <option value="edge">edge — Edge Neural TTS (padrão)</option>
-                <option value="gtts">gtts — Google Translate TTS</option>
-                <option value="espeak">espeak — eSpeak NG (local)</option>
+                <option value="">Manter como está (padrão do servidor)</option>
+                <option value="edge">edge — Edge Neural TTS (gratis, 300+ vozes)</option>
+                <option value="gtts">gtts — Google Translate TTS (gratis)</option>
+                <option value="espeak">espeak — eSpeak NG (local, gratis)</option>
               </select>
+              <p id="config-mode-hint" class="config-hint">Cada modo guarda o seu próprio preset de voz, velocidade, tom e volume.</p>
+            </div>
+            <div>
+              <label for="config-voice-language">Idioma da voz</label>
+              <select id="config-voice-language"></select>
+            </div>
+            <div>
+              <label for="config-voice">Sua voz <code>voice</code></label>
+              <select id="config-voice"></select>
+              <p id="config-voice-hint" class="config-hint"></p>
             </div>
             <div>
               <label for="config-speaking-rate">Velocidade da fala <code>speaking_rate</code></label>
-              <input id="config-speaking-rate" type="text" maxlength="20" placeholder="edge/gtts: 0.25 a 4 · espeak: 80 a 450" autocomplete="off" spellcheck="false">
+              <div class="config-range-row">
+                <input id="config-speaking-rate" type="text" maxlength="20" inputmode="decimal" placeholder="ex.: 1.25" autocomplete="off" spellcheck="false">
+                <input id="config-speaking-rate-range" type="range" min="0.25" max="4" step="0.05" value="1" aria-label="Velocidade da fala">
+              </div>
+              <p id="config-speaking-rate-hint" class="config-hint"></p>
             </div>
-            <div>
-              <label for="config-pitch">Tom <code>voice_tuning pitch</code> (Hz, −50 a 50)</label>
-              <input id="config-pitch" type="text" maxlength="10" placeholder="ex.: 5 (só edge)" autocomplete="off" spellcheck="false">
+            <div id="config-pitch-wrap">
+              <label for="config-pitch">Tom <code>voice_tuning pitch</code> (Hz, só edge)</label>
+              <div class="config-range-row">
+                <input id="config-pitch" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 5" autocomplete="off" spellcheck="false">
+                <input id="config-pitch-range" type="range" min="-50" max="50" step="1" value="0" aria-label="Tom da voz (Hz)">
+              </div>
+              <p class="config-hint">Deslocamento em Hz (−50 a 50). Deixe vazio para usar o padrão do servidor.</p>
             </div>
-            <div>
-              <label for="config-volume">Volume <code>voice_tuning volume</code> (%, −90 a 100)</label>
-              <input id="config-volume" type="text" maxlength="10" placeholder="ex.: 20 (só edge)" autocomplete="off" spellcheck="false">
+            <div id="config-volume-wrap">
+              <label for="config-volume">Volume <code>voice_tuning volume</code> (%, só edge)</label>
+              <div class="config-range-row">
+                <input id="config-volume" type="text" maxlength="10" inputmode="numeric" placeholder="ex.: 20" autocomplete="off" spellcheck="false">
+                <input id="config-volume-range" type="range" min="-90" max="100" step="1" value="0" aria-label="Volume da voz (%)">
+              </div>
+              <p class="config-hint">Ajuste em % (−90 a 100). Deixe vazio para usar o padrão do servidor.</p>
             </div>
             <div>
               <label for="config-nick">Apelido no "&lt;usuário&gt; disse" <code>nick</code></label>
@@ -315,8 +338,10 @@
 
         <div class="actions config-actions">
           <button id="config-save" type="button" class="btn small">Salvar preferências</button>
+          <button id="config-apply" type="button" class="btn primary small" disabled>Aplicar pelo site</button>
           <button id="config-clear" type="button" class="btn ghost small">Limpar preferências</button>
         </div>
+        <p id="config-apply-note" class="config-apply-note muted small" aria-live="polite"></p>
         <p id="config-status" class="config-status" role="status"></p>
 
         <h4 class="config-subtitle">Comandos gerados</h4>
@@ -410,6 +435,7 @@
   </main>
   <script src="admin-config.js" defer></script>
   <script src="auth-config.js" defer></script>
+  <script src="voices-data.js" defer></script>
   <script src="app.js" defer></script>
   <script src="admin.js" defer></script>
 </body>

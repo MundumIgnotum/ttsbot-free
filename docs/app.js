@@ -61,36 +61,58 @@ const BOT_COMMANDS = [
   ["/translation_languages", "Lista os idiomas disponíveis para tradução automática."],
 ];
 
-// Campos de texto do configurador -> comando /set equivalente.
+// Campos "de servidor" do configurador (não dependem do modo pessoal de voz).
 const CONFIG_TEXT_FIELDS = [
+  "config-prefix",
+  "config-required-prefix",
+  "config-server-voice",
+  "config-msg-length",
+  "config-char-limit",
+  "config-queue-limit",
+  "config-repeated-chars",
+  "config-nick",
+];
+const CONFIG_SELECT_FIELDS = [
+  "config-autojoin",
+  "config-xsaid",
+  "config-botignore",
+  "config-require-voice",
+  "config-audience-ignore",
+  "config-text-in-voice",
+  "config-skip-emoji",
+  "config-translation",
+  "config-translation-lang",
+  "config-server-mode",
+];
+const CONFIG_SELECT_VALUES = new Set(["", "true", "false", "edge", "gtts", "espeak"]);
+const TRANSLATION_LANG_RE = /^[A-Za-z][A-Za-z-]{0,19}$/;
+
+// Ordem dos comandos /set gerados: servidor -> tradução -> limites -> pessoais -> nick.
+const CONFIG_COMMAND_PLAN = [
   ["config-prefix", (v) => `/set command_prefix prefix:${quoteArg(v)}`],
   ["config-required-prefix", (v) => `/set required_prefix tts_prefix:${quoteArg(v)}`],
+  ["config-server-mode", (v) => `/set server_mode mode:${v}`],
   ["config-server-voice", (v) => `/set server_voice voice:${quoteArg(v)}`],
+  ["config-autojoin", (v) => `/set autojoin value:${v}`],
+  ["config-xsaid", (v) => `/set xsaid value:${v}`],
+  ["config-botignore", (v) => `/set botignore value:${v}`],
+  ["config-require-voice", (v) => `/set require_voice value:${v}`],
+  ["config-audience-ignore", (v) => `/set audience_ignore value:${v}`],
+  ["config-text-in-voice", (v) => `/set text_in_voice value:${v}`],
+  ["config-skip-emoji", (v) => `/set skip_emoji value:${v}`],
+  ["config-translation", (v) => `/set translation value:${v}`],
   ["config-translation-lang", (v) => `/set translation_lang target_lang:${quoteArg(v)}`],
   ["config-msg-length", (v) => `/set msg_length seconds:${quoteArg(v)}`],
   ["config-char-limit", (v) => `/set char_limit value:${quoteArg(v)}`],
   ["config-queue-limit", (v) => `/set queue_limit value:${quoteArg(v)}`],
   ["config-repeated-chars", (v) => `/set repeated_characters value:${quoteArg(v)}`],
+  ["config-mode", (v) => `/set mode mode:${v}`],
   ["config-voice", (v) => `/set voice voice:${quoteArg(v)}`],
   ["config-speaking-rate", (v) => `/set speaking_rate speaking_rate:${quoteArg(v)}`],
   ["config-pitch", (v) => `/set voice_tuning pitch value:${quoteArg(v)}`],
   ["config-volume", (v) => `/set voice_tuning volume value:${quoteArg(v)}`],
   ["config-nick", (v) => `/set nick nickname:${quoteArg(v)}`],
 ];
-// Selects do configurador -> [id, comando, nome da opção].
-const CONFIG_SELECT_FIELDS = [
-  ["config-autojoin", "autojoin", "value"],
-  ["config-xsaid", "xsaid", "value"],
-  ["config-botignore", "botignore", "value"],
-  ["config-require-voice", "require_voice", "value"],
-  ["config-audience-ignore", "audience_ignore", "value"],
-  ["config-text-in-voice", "text_in_voice", "value"],
-  ["config-skip-emoji", "skip_emoji", "value"],
-  ["config-translation", "translation", "value"],
-  ["config-server-mode", "server_mode", "mode"],
-  ["config-mode", "mode", "mode"],
-];
-const CONFIG_SELECT_VALUES = new Set(["", "true", "false", "edge", "gtts", "espeak"]);
 
 // Portão de demonstração (visível no código-fonte de propósito; não é segurança real).
 const DEMO_USER = "Utilizauser";
@@ -732,11 +754,189 @@ function normalizeScopes(authInfo, fallback) {
 }
 
 /* ------------------------------------- configurador do bot (comandos /set) */
+// Catálogo de vozes/limites (docs/voices-data.js, gerado por scripts/build_site_catalog.py).
+// O fallback só é usado se o arquivo do catálogo não tiver sido carregado.
+const FALLBACK_VOICES = Object.freeze({
+  modes: [
+    { value: "edge", label: "Edge Neural TTS (gratis, 300+ vozes)", description: "Vozes neurais da Microsoft. Suporta tom (pitch) e volume." },
+    { value: "gtts", label: "Google Translate TTS (gratis)", description: "Vozes do Google Translate. Tom e volume nao se aplicam." },
+    { value: "espeak", label: "eSpeak NG (local, gratis)", description: "Voz robotica local; a velocidade e em palavras por minuto." },
+  ],
+  defaults: { edge: "en-US-AriaNeural", gtts: "en", espeak: "en" },
+  speakingRate: {
+    edge: { min: 0.25, default: 1.0, max: 4.0, step: 0.05, kind: "x" },
+    gtts: { min: 0.25, default: 1.0, max: 4.0, step: 0.05, kind: "x" },
+    espeak: { min: 80.0, default: 150.0, max: 450.0, step: 5.0, kind: "words per minute" },
+  },
+  pitch: { min: -50, default: 0, max: 50, step: 1 },
+  volume: { min: -90, default: 0, max: 100, step: 1 },
+  edgeVoices: [
+    { id: "en-US-AriaNeural", locale: "en-US", gender: "Female", language: "English (United States)", friendly_name: "Microsoft Aria Online (Natural) - English (United States)" },
+    { id: "pt-BR-FranciscaNeural", locale: "pt-BR", gender: "Female", language: "Portuguese (Brazil)", friendly_name: "Microsoft Francisca Online (Natural) - Portuguese (Brazil)" },
+  ],
+  gttsLangs: [
+    { code: "en", name: "English" },
+    { code: "pt", name: "Portuguese" },
+    { code: "es", name: "Spanish" },
+  ],
+  espeakVoices: ["en", "en-us", "en-gb", "pt", "pt-br", "es"],
+  translationLangs: [
+    { code: "en", name: "English" },
+    { code: "pt", name: "Portuguese" },
+    { code: "es", name: "Spanish" },
+  ],
+});
+
+// Campos de cada preset por modo (os mesmos aceitos pelo auth-server e pelo bot).
+const PRESET_FIELDS = {
+  edge: ["voice", "speaking_rate", "pitch", "volume"],
+  gtts: ["voice", "speaking_rate"],
+  espeak: ["voice", "speaking_rate"],
+};
+const PRESET_FIELD_IDS = {
+  voice: "config-voice",
+  speaking_rate: "config-speaking-rate",
+  pitch: "config-pitch",
+  volume: "config-volume",
+};
+const VOICE_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+function isKnownMode(mode) {
+  return typeof mode === "string" && Object.prototype.hasOwnProperty.call(PRESET_FIELDS, mode);
+}
+
+function emptyPresetStrings(mode) {
+  const preset = {};
+  for (const field of PRESET_FIELDS[mode] || []) preset[field] = "";
+  return preset;
+}
+
+function emptyStringPresets() {
+  const presets = {};
+  for (const mode of Object.keys(PRESET_FIELDS)) presets[mode] = emptyPresetStrings(mode);
+  return presets;
+}
+
+function emptyServerPreferences() {
+  const presets = {};
+  for (const mode of Object.keys(PRESET_FIELDS)) {
+    presets[mode] = {};
+    for (const field of PRESET_FIELDS[mode]) presets[mode][field] = null;
+  }
+  return { mode: null, presets };
+}
+
+function clonePresets(presets) {
+  const copy = emptyStringPresets();
+  for (const mode of Object.keys(PRESET_FIELDS)) {
+    const source = presets && presets[mode] && typeof presets[mode] === "object" ? presets[mode] : {};
+    for (const field of PRESET_FIELDS[mode]) {
+      copy[mode][field] = typeof source[field] === "string" ? source[field] : "";
+    }
+  }
+  return copy;
+}
+
+function voiceCatalog() {
+  const raw = window.LEGERE_VOICES;
+  if (!raw || typeof raw !== "object") return FALLBACK_VOICES;
+  if (!Array.isArray(raw.modes) || !raw.modes.length) return FALLBACK_VOICES;
+  if (!raw.defaults || typeof raw.defaults !== "object") return FALLBACK_VOICES;
+  if (!raw.speakingRate || typeof raw.speakingRate !== "object") return FALLBACK_VOICES;
+  return raw;
+}
+
+function modeList() {
+  const list = voiceCatalog().modes.filter(
+    (mode) => mode && typeof mode === "object" && isKnownMode(mode.value)
+  );
+  return list.length ? list : FALLBACK_VOICES.modes;
+}
+
+function defaultVoiceFor(mode) {
+  const defaults = voiceCatalog().defaults || {};
+  const value = defaults[mode] || FALLBACK_VOICES.defaults[mode] || "";
+  return String(value);
+}
+
+function normalizeRangeSpec(raw, fallback) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const number = (value, backup) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : backup;
+  };
+  return {
+    min: number(source.min, fallback.min),
+    default: number(source.default, fallback.default),
+    max: number(source.max, fallback.max),
+    step: number(source.step, fallback.step),
+    kind: typeof source.kind === "string" && source.kind ? source.kind : fallback.kind || "",
+  };
+}
+
+function rateSpecFor(mode) {
+  const specs = voiceCatalog().speakingRate || {};
+  const fallback = FALLBACK_VOICES.speakingRate[mode] || FALLBACK_VOICES.speakingRate.edge;
+  return normalizeRangeSpec(specs[mode], fallback);
+}
+
+function pitchSpec() {
+  return normalizeRangeSpec(voiceCatalog().pitch, FALLBACK_VOICES.pitch);
+}
+
+function volumeSpec() {
+  return normalizeRangeSpec(voiceCatalog().volume, FALLBACK_VOICES.volume);
+}
+
+function edgeVoiceList() {
+  const raw = voiceCatalog().edgeVoices;
+  const list = Array.isArray(raw) ? raw : FALLBACK_VOICES.edgeVoices;
+  return list.filter((voice) => voice && typeof voice === "object" && typeof voice.id === "string" && voice.id);
+}
+
+function gttsLangList() {
+  const raw = voiceCatalog().gttsLangs;
+  const list = Array.isArray(raw) ? raw : FALLBACK_VOICES.gttsLangs;
+  return list.filter((lang) => lang && typeof lang === "object" && typeof lang.code === "string" && lang.code);
+}
+
+function espeakVoiceList() {
+  const raw = voiceCatalog().espeakVoices;
+  const list = Array.isArray(raw) ? raw : FALLBACK_VOICES.espeakVoices;
+  return list.filter((code) => typeof code === "string" && code);
+}
+
+function translationLangList() {
+  const raw = voiceCatalog().translationLangs;
+  const list = Array.isArray(raw) ? raw : FALLBACK_VOICES.translationLangs;
+  return list.filter(
+    (lang) => lang && typeof lang === "object" && TRANSLATION_LANG_RE.test(String(lang.code || ""))
+  );
+}
+
+function voiceKnownForMode(mode, voice) {
+  if (!voice) return false;
+  if (mode === "edge") return edgeVoiceList().some((item) => item.id === voice);
+  if (mode === "gtts") return gttsLangList().some((lang) => lang.code === voice);
+  if (mode === "espeak") return espeakVoiceList().includes(voice);
+  return false;
+}
+
 const configState = {
   userId: "",
   selectedGuild: "",
   inviteGuildId: "",
   manageableGuilds: [],
+  // Presets em texto por modo (rascunho do formulário); o modo em edição é editingMode.
+  presets: emptyStringPresets(),
+  modeSelected: "",
+  editingMode: "edge",
+  voiceFilter: "",
+  // Preferências normalizadas vindas do auth-server (null = não definido no servidor).
+  serverPreferences: emptyServerPreferences(),
+  serverRevision: 0,
+  serverUpdatedAt: null,
+  applying: false,
 };
 
 function quoteArg(value) {
@@ -825,31 +1025,452 @@ function loadManageableGuilds(userId) {
     }));
 }
 
-function collectConfigValues() {
-  const values = {};
-  for (const [id] of CONFIG_TEXT_FIELDS) {
-    const input = $(id);
-    values[id] = input ? String(input.value || "").trim().slice(0, 200) : "";
+function selectOptionValues(select) {
+  if (!select) return [];
+  return Array.from(select.children || []).map((option) =>
+    String(option && option.value !== undefined ? option.value : "")
+  );
+}
+
+function optionExists(select, value) {
+  const options = selectOptionValues(select);
+  // Em selects estáticos (sem opções filhas no DOM mínimo de teste) aceita o valor pedido.
+  return options.length === 0 || options.includes(String(value));
+}
+
+function appendOption(select, value, label) {
+  if (!select) return null;
+  const option = document.createElement("option");
+  option.value = String(value);
+  option.textContent = label;
+  select.append(option);
+  return option;
+}
+
+function setSelectValue(select, value) {
+  if (!select) return "";
+  const next = typeof value === "string" ? value : "";
+  select.value = optionExists(select, next) ? next : "";
+  return String(select.value || "");
+}
+
+function syncPresetFromText() {
+  const mode = resolveEditingMode();
+  configState.editingMode = mode;
+  if (!configState.presets[mode]) configState.presets[mode] = emptyPresetStrings(mode);
+  const preset = configState.presets[mode];
+  for (const field of PRESET_FIELDS[mode]) {
+    const element = $(PRESET_FIELD_IDS[field]);
+    if (!element) continue;
+    const max = field === "voice" ? 80 : 20;
+    preset[field] = String(element.value || "").trim().slice(0, max);
   }
-  for (const [id] of CONFIG_SELECT_FIELDS) {
-    const select = $(id);
-    const value = select ? String(select.value || "") : "";
-    values[id] = CONFIG_SELECT_VALUES.has(value) ? value : "";
+  return preset;
+}
+
+function parseFiniteNumber(text) {
+  const raw = String(text === null || text === undefined ? "" : text).trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function parseStrictInt(text) {
+  const raw = String(text === null || text === undefined ? "" : text).trim();
+  if (!/^[+-]?\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function normalizeStringPresets(rawPresets, legacySource, legacyMode) {
+  const presets = emptyStringPresets();
+  const source =
+    rawPresets && typeof rawPresets === "object" && !Array.isArray(rawPresets) ? rawPresets : null;
+  if (source) {
+    for (const mode of Object.keys(PRESET_FIELDS)) {
+      const raw = source[mode];
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      for (const field of PRESET_FIELDS[mode]) {
+        const value = raw[field];
+        presets[mode][field] =
+          typeof value === "string" ? value.trim().slice(0, field === "voice" ? 80 : 20) : "";
+      }
+    }
+    return presets;
   }
-  return values;
+  // Formato antigo (sem config-presets): os campos planos valem para o modo em edição.
+  const legacy = legacySource && typeof legacySource === "object" ? legacySource : {};
+  const target = isKnownMode(legacyMode) ? legacyMode : "edge";
+  for (const field of PRESET_FIELDS[target]) {
+    const value = legacy[PRESET_FIELD_IDS[field]];
+    presets[target][field] =
+      typeof value === "string" ? value.trim().slice(0, field === "voice" ? 80 : 20) : "";
+  }
+  return presets;
+}
+
+function resolveEditingMode() {
+  if (configState.modeSelected && isKnownMode(configState.modeSelected)) return configState.modeSelected;
+  const serverMode = configState.serverPreferences ? configState.serverPreferences.mode : null;
+  if (serverMode && isKnownMode(serverMode)) return serverMode;
+  return "edge";
+}
+
+function serverPresetManaged(mode) {
+  const server = configState.serverPreferences;
+  const preset = server && server.presets && server.presets[mode] ? server.presets[mode] : null;
+  if (!preset) return false;
+  return Object.keys(preset).some((field) => preset[field] !== null && preset[field] !== undefined);
+}
+
+function applyServerOverlayToPresets(presets) {
+  const server = configState.serverPreferences;
+  for (const mode of Object.keys(PRESET_FIELDS)) {
+    if (!serverPresetManaged(mode)) continue;
+    if (!presets[mode]) presets[mode] = emptyPresetStrings(mode);
+    const source = server.presets[mode];
+    for (const field of PRESET_FIELDS[mode]) {
+      const value = source[field];
+      presets[mode][field] = value === null || value === undefined ? "" : String(value);
+    }
+  }
+  return presets;
+}
+
+function normalizeServerPreferences(raw) {
+  const result = emptyServerPreferences();
+  if (!raw || typeof raw !== "object") return result;
+  if (isKnownMode(raw.mode)) result.mode = raw.mode;
+  const presets = raw.presets && typeof raw.presets === "object" ? raw.presets : {};
+  for (const mode of Object.keys(PRESET_FIELDS)) {
+    const source = presets[mode] && typeof presets[mode] === "object" ? presets[mode] : {};
+    for (const field of PRESET_FIELDS[mode]) {
+      const value = source[field];
+      if (value === null || value === undefined) continue;
+      if (field === "voice") {
+        if (typeof value === "string" && VOICE_ID_RE.test(value)) result.presets[mode].voice = value;
+      } else if (field === "speaking_rate") {
+        const spec = rateSpecFor(mode);
+        if (typeof value === "number" && Number.isFinite(value) && value >= spec.min && value <= spec.max) {
+          result.presets[mode].speaking_rate = value;
+        }
+      } else if (field === "pitch") {
+        const spec = pitchSpec();
+        if (Number.isInteger(value) && value >= spec.min && value <= spec.max) {
+          result.presets[mode].pitch = value;
+        }
+      } else if (field === "volume") {
+        const spec = volumeSpec();
+        if (Number.isInteger(value) && value >= spec.min && value <= spec.max) {
+          result.presets[mode].volume = value;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function resetServerPreferences() {
+  configState.serverPreferences = emptyServerPreferences();
+  configState.serverRevision = 0;
+  configState.serverUpdatedAt = null;
+}
+
+function applyPrefsResponse(data) {
+  configState.serverPreferences = normalizeServerPreferences(data && data.preferences);
+  configState.serverRevision = data && Number.isFinite(data.revision) ? data.revision : 0;
+  configState.serverUpdatedAt = data && typeof data.updatedAt === "string" ? data.updatedAt : null;
+}
+
+async function fetchServerPreferences(apiBase) {
+  const token = currentSessionToken();
+  if (!apiBase || !token) {
+    resetServerPreferences();
+    return false;
+  }
+  try {
+    const response = await fetch(`${apiBase}/api/me/preferences`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    if (!response.ok || !data || data.ok !== true) {
+      resetServerPreferences();
+      return false;
+    }
+    applyPrefsResponse(data);
+    return true;
+  } catch (_err) {
+    // Rota ausente/servidor antigo/offline: o configurador continua funcionando sem as preferências do servidor.
+    resetServerPreferences();
+    return false;
+  }
+}
+
+function configureRange(rangeId, spec) {
+  const range = $(rangeId);
+  if (!range) return;
+  range.min = String(spec.min);
+  range.max = String(spec.max);
+  range.step = String(spec.step);
+}
+
+function updateRangeControl(textId, rangeId, spec, integerOnly) {
+  const range = $(rangeId);
+  if (!range) return;
+  const text = $(textId);
+  const raw = text ? String(text.value || "").trim() : "";
+  let value = spec.default;
+  if (raw) {
+    const parsed = integerOnly ? parseStrictInt(raw) : parseFiniteNumber(raw);
+    if (parsed !== null && parsed >= spec.min && parsed <= spec.max) value = parsed;
+  }
+  range.value = String(value);
+}
+
+function rateHintFor(spec) {
+  if (spec.kind === "x") {
+    return `Aceita de ${spec.min} a ${spec.max} (1 = normal). Vazio usa o padrão do servidor (${spec.default}).`;
+  }
+  const unit = spec.kind === "words per minute" ? "palavras por minuto" : spec.kind;
+  return `Aceita de ${spec.min} a ${spec.max} ${unit}. Vazio usa o padrão do servidor (${spec.default}).`;
+}
+
+function voiceHintFor(mode) {
+  if (mode === "edge") {
+    return `Vozes neurais Edge (${edgeVoiceList().length} disponíveis). Use o filtro de idioma para encontrar a sua; vazio usa o padrão do servidor.`;
+  }
+  if (mode === "gtts") {
+    return "No gtts a voz é o código do idioma (ex.: pt, en). Vazio usa o padrão do servidor.";
+  }
+  return "No espeak a voz é o código do idioma instalado no servidor (ex.: en, pt). Em hospedagens sem eSpeak (ex.: Wispbyte) o bot usa edge.";
+}
+
+function voiceLanguagesFor(mode) {
+  if (mode === "edge") {
+    const seen = new Map();
+    for (const voice of edgeVoiceList()) {
+      const locale = String(voice.locale || "").trim();
+      if (!locale || seen.has(locale)) continue;
+      const language = String(voice.language || locale).trim();
+      seen.set(locale, `${language} (${locale})`);
+    }
+    return Array.from(seen, ([value, label]) => ({ value, label }));
+  }
+  if (mode === "gtts") {
+    return gttsLangList().map((lang) => ({
+      value: lang.code,
+      label: `${lang.name || lang.code} (${lang.code})`,
+    }));
+  }
+  return espeakVoiceList().map((code) => ({ value: code, label: code }));
+}
+
+function voiceOptionsFor(mode, filter) {
+  const activeFilter = String(filter || "");
+  if (mode === "edge") {
+    return edgeVoiceList()
+      .filter((voice) => !activeFilter || String(voice.locale || "") === activeFilter)
+      .map((voice) => ({
+        value: voice.id,
+        label: `${voice.id} — ${voice.gender ? `${voice.gender}, ` : ""}${voice.language || voice.locale || ""}`.trim(),
+      }));
+  }
+  if (mode === "gtts") {
+    return gttsLangList()
+      .filter((lang) => !activeFilter || lang.code === activeFilter)
+      .map((lang) => ({ value: lang.code, label: `${lang.name || lang.code} (${lang.code})` }));
+  }
+  return espeakVoiceList()
+    .filter((code) => !activeFilter || code === activeFilter)
+    .map((code) => ({ value: code, label: code }));
+}
+
+function voiceOutOfListLabel(mode, voice) {
+  if (mode === "edge") {
+    const known = edgeVoiceList().find((item) => item.id === voice);
+    if (known) {
+      return `${known.id} — ${known.gender ? `${known.gender}, ` : ""}${known.language || known.locale || ""}`.trim();
+    }
+  } else if (mode === "gtts") {
+    const known = gttsLangList().find((lang) => lang.code === voice);
+    if (known) return `${known.name || known.code} (${known.code})`;
+  } else if (mode === "espeak") {
+    if (espeakVoiceList().includes(voice)) return voice;
+  }
+  return `${voice} (fora da lista)`;
+}
+
+function applyLanguageChoice(filter) {
+  const mode = resolveEditingMode();
+  const value = String(filter || "");
+  if (!value) return;
+  if (!configState.presets[mode]) configState.presets[mode] = emptyPresetStrings(mode);
+  const preset = configState.presets[mode];
+  if (mode === "edge") {
+    const candidates = edgeVoiceList().filter((voice) => String(voice.locale || "") === value);
+    if (!candidates.length) return;
+    const preferred = defaultVoiceFor("edge");
+    const chosen = candidates.find((voice) => voice.id === preferred) || candidates[0];
+    preset.voice = chosen.id;
+    return;
+  }
+  if (mode === "gtts") {
+    if (gttsLangList().some((lang) => lang.code === value)) preset.voice = value;
+    return;
+  }
+  if (espeakVoiceList().includes(value)) preset.voice = value;
+}
+
+function renderPersonalConfig() {
+  const mode = resolveEditingMode();
+  configState.editingMode = mode;
+  if (!configState.presets[mode]) configState.presets[mode] = emptyPresetStrings(mode);
+  const preset = configState.presets[mode];
+
+  const modeSelect = $("config-mode");
+  if (modeSelect) setSelectValue(modeSelect, configState.modeSelected);
+
+  const modeInfo = modeList().find((item) => item.value === mode);
+  const modeHint = $("config-mode-hint");
+  if (modeHint) {
+    const parts = [];
+    if (!configState.modeSelected && configState.serverPreferences.mode) {
+      parts.push(`Modo pessoal definido pelo servidor: ${configState.serverPreferences.mode}.`);
+    }
+    if (modeInfo && typeof modeInfo.description === "string" && modeInfo.description) {
+      parts.push(modeInfo.description);
+    }
+    parts.push("Cada modo guarda o seu próprio preset de voz, velocidade, tom e volume.");
+    modeHint.textContent = parts.join(" ");
+  }
+
+  const languageSelect = $("config-voice-language");
+  if (languageSelect) {
+    languageSelect.replaceChildren();
+    appendOption(languageSelect, "", "Todos os idiomas");
+    for (const language of voiceLanguagesFor(mode)) {
+      appendOption(languageSelect, language.value, language.label);
+    }
+    if (!optionExists(languageSelect, configState.voiceFilter)) configState.voiceFilter = "";
+    languageSelect.value = configState.voiceFilter;
+  }
+
+  const voiceSelect = $("config-voice");
+  if (voiceSelect) {
+    voiceSelect.replaceChildren();
+    appendOption(voiceSelect, "", `Usar padrão do servidor (${defaultVoiceFor(mode) || "—"})`);
+    const options = voiceOptionsFor(mode, configState.voiceFilter);
+    for (const option of options) appendOption(voiceSelect, option.value, option.label);
+    const current = String(preset.voice || "").trim();
+    if (current && !options.some((option) => option.value === current)) {
+      appendOption(voiceSelect, current, voiceOutOfListLabel(mode, current));
+    }
+    voiceSelect.value = current;
+  }
+  const voiceHint = $("config-voice-hint");
+  if (voiceHint) voiceHint.textContent = voiceHintFor(mode);
+
+  const rateSpec = rateSpecFor(mode);
+  const rateInput = $("config-speaking-rate");
+  if (rateInput) {
+    rateInput.value = String(preset.speaking_rate || "");
+    rateInput.placeholder = `ex.: ${rateSpec.default} (${rateSpec.min} a ${rateSpec.max})`;
+  }
+  configureRange("config-speaking-rate-range", rateSpec);
+  updateRangeControl("config-speaking-rate", "config-speaking-rate-range", rateSpec, false);
+  const rateHint = $("config-speaking-rate-hint");
+  if (rateHint) rateHint.textContent = rateHintFor(rateSpec);
+
+  const isEdge = mode === "edge";
+  const controls = [
+    { field: "pitch", textId: "config-pitch", rangeId: "config-pitch-range", wrapId: "config-pitch-wrap", spec: pitchSpec() },
+    { field: "volume", textId: "config-volume", rangeId: "config-volume-range", wrapId: "config-volume-wrap", spec: volumeSpec() },
+  ];
+  for (const item of controls) {
+    const wrap = $(item.wrapId);
+    if (wrap) wrap.classList.toggle("hidden", !isEdge);
+    const text = $(item.textId);
+    const range = $(item.rangeId);
+    if (text) {
+      text.disabled = !isEdge;
+      text.value = isEdge ? String(preset[item.field] || "") : "";
+    }
+    if (range) range.disabled = !isEdge;
+    configureRange(item.rangeId, item.spec);
+    updateRangeControl(item.textId, item.rangeId, item.spec, true);
+  }
 }
 
 function applyConfigValues(values) {
   const source = values && typeof values === "object" ? values : {};
-  for (const [id] of CONFIG_TEXT_FIELDS) {
+  for (const id of CONFIG_TEXT_FIELDS) {
     const input = $(id);
     if (input) input.value = typeof source[id] === "string" ? source[id].slice(0, 200) : "";
   }
-  for (const [id] of CONFIG_SELECT_FIELDS) {
+  for (const id of CONFIG_SELECT_FIELDS) {
+    if (id === "config-translation-lang") continue;
     const select = $(id);
+    if (!select) continue;
     const value = typeof source[id] === "string" ? source[id] : "";
-    if (select) select.value = CONFIG_SELECT_VALUES.has(value) ? value : "";
+    setSelectValue(select, CONFIG_SELECT_VALUES.has(value) ? value : "");
   }
+  const translationSelect = $("config-translation-lang");
+  if (translationSelect) {
+    let lang = typeof source["config-translation-lang"] === "string" ? source["config-translation-lang"].trim() : "";
+    if (!TRANSLATION_LANG_RE.test(lang)) lang = "";
+    if (lang && !optionExists(translationSelect, lang)) {
+      appendOption(translationSelect, lang, `${lang} (fora da lista)`);
+    }
+    setSelectValue(translationSelect, lang);
+  }
+
+  // Modo pessoal: o modo definido no servidor (quando houver) tem prioridade sobre o salvo localmente.
+  const rawMode = typeof source["config-mode"] === "string" ? source["config-mode"] : "";
+  let modeSelected = isKnownMode(rawMode) ? rawMode : "";
+  const serverMode = configState.serverPreferences ? configState.serverPreferences.mode : null;
+  if (serverMode && isKnownMode(serverMode)) modeSelected = serverMode;
+  configState.modeSelected = modeSelected;
+  configState.voiceFilter = "";
+  configState.editingMode = resolveEditingMode();
+
+  const presets = normalizeStringPresets(source["config-presets"], source, configState.editingMode);
+  configState.presets = applyServerOverlayToPresets(presets);
+  configState.editingMode = resolveEditingMode();
+  renderPersonalConfig();
+}
+
+function collectConfigValues() {
+  syncPresetFromText();
+  const values = {};
+  for (const id of CONFIG_TEXT_FIELDS) {
+    const input = $(id);
+    values[id] = input ? String(input.value || "").trim().slice(0, 200) : "";
+  }
+  for (const id of CONFIG_SELECT_FIELDS) {
+    const select = $(id);
+    let value = select ? String(select.value || "") : "";
+    if (id === "config-translation-lang") {
+      if (!TRANSLATION_LANG_RE.test(value)) value = "";
+    } else if (!CONFIG_SELECT_VALUES.has(value)) {
+      value = "";
+    }
+    values[id] = value;
+  }
+  const mode = configState.editingMode;
+  const preset = configState.presets[mode] || emptyPresetStrings(mode);
+  values["config-mode"] = configState.modeSelected || "";
+  values["config-voice"] = preset.voice || "";
+  values["config-speaking-rate"] = preset.speaking_rate || "";
+  values["config-pitch"] = preset.pitch || "";
+  values["config-volume"] = preset.volume || "";
+  values["config-presets"] = clonePresets(configState.presets);
+  return values;
 }
 
 function loadSavedConfigForCurrent() {
@@ -860,14 +1481,178 @@ function loadSavedConfigForCurrent() {
   applyConfigValues(saved && typeof saved === "object" ? saved : {});
 }
 
+function validatePresetField(mode, field, raw) {
+  const text = String(raw === null || raw === undefined ? "" : raw).trim();
+  if (field === "voice") {
+    if (!text) return { ok: true, value: null };
+    if (!VOICE_ID_RE.test(text)) {
+      return { ok: false, error: "Voz inválida: use apenas letras, números, _ ou - (até 80 caracteres)." };
+    }
+    if (!voiceKnownForMode(mode, text)) {
+      return { ok: false, error: `Voz desconhecida para o modo ${mode}: ${text}. Escolha uma voz da lista.` };
+    }
+    return { ok: true, value: text };
+  }
+  if (field === "speaking_rate") {
+    const spec = rateSpecFor(mode);
+    if (!text) return { ok: true, value: null };
+    const value = parseFiniteNumber(text);
+    if (value === null) return { ok: false, error: "Velocidade inválida: use um número (ex.: 1.25)." };
+    if (value < spec.min || value > spec.max) {
+      return { ok: false, error: `Velocidade fora da faixa (${spec.min} a ${spec.max}).` };
+    }
+    return { ok: true, value };
+  }
+  if (field === "pitch" && mode === "edge") {
+    const spec = pitchSpec();
+    if (!text) return { ok: true, value: null };
+    const value = parseStrictInt(text);
+    if (value === null) return { ok: false, error: "Tom inválido: use um número inteiro (ex.: 5)." };
+    if (value < spec.min || value > spec.max) {
+      return { ok: false, error: `Tom fora da faixa (${spec.min} a ${spec.max}).` };
+    }
+    return { ok: true, value };
+  }
+  if (field === "volume" && mode === "edge") {
+    const spec = volumeSpec();
+    if (!text) return { ok: true, value: null };
+    const value = parseStrictInt(text);
+    if (value === null) return { ok: false, error: "Volume inválido: use um número inteiro (ex.: 20)." };
+    if (value < spec.min || value > spec.max) {
+      return { ok: false, error: `Volume fora da faixa (${spec.min} a ${spec.max}).` };
+    }
+    return { ok: true, value };
+  }
+  return { ok: false, error: `Campo desconhecido: ${field}.` };
+}
+
+function buildPreferencesPayload() {
+  syncPresetFromText();
+  const payload = {};
+  const mode = configState.editingMode;
+  if (configState.modeSelected && isKnownMode(configState.modeSelected)) {
+    payload.mode = configState.modeSelected;
+  }
+  const managed = serverPresetManaged(mode);
+  const preset = configState.presets[mode] || emptyPresetStrings(mode);
+  const fields = PRESET_FIELDS[mode];
+  const hasAny = fields.some((field) => String(preset[field] || "").trim() !== "");
+  if (hasAny || managed) {
+    const out = {};
+    for (const field of fields) {
+      const raw = String(preset[field] || "").trim();
+      if (!raw) {
+        if (managed) out[field] = null;
+        continue;
+      }
+      const result = validatePresetField(mode, field, raw);
+      if (!result.ok) return { ok: false, error: result.error };
+      out[field] = result.value;
+    }
+    payload.presets = { [mode]: out };
+  }
+  if (payload.mode === undefined && !payload.presets) return { ok: false, empty: true };
+  return { ok: true, payload };
+}
+
+function updateConfigApplyState() {
+  const button = $("config-apply");
+  const note = $("config-apply-note");
+  const { apiBase } = authConfig();
+  const token = apiBase ? currentSessionToken() : null;
+  const applying = Boolean(configState.applying);
+  const canApply = Boolean(apiBase && token && !applying);
+  if (button) {
+    button.disabled = !canApply;
+    button.textContent = applying ? "Aplicando..." : "Aplicar pelo site";
+  }
+  if (!note) return;
+  if (!apiBase) {
+    note.textContent =
+      "Modo estático: o site não envia preferências ao bot. Use os comandos /set gerados abaixo " +
+      "ou conecte o servidor de login (docs/auth-config.js com apiBase) para aplicar pelo site.";
+  } else if (!token) {
+    note.textContent = "Entre com o Discord para aplicar as preferências diretamente pelo site.";
+  } else if (applying) {
+    note.textContent = "Enviando preferências ao servidor de login...";
+  } else if (configState.serverRevision > 0) {
+    note.textContent =
+      `Servidor de login conectado (revisão ${configState.serverRevision}). ` +
+      "O bot busca mudanças em até ~20 segundos.";
+  } else {
+    note.textContent = "Servidor de login conectado. O bot busca mudanças em até ~20 segundos.";
+  }
+}
+
+async function applyPreferencesFromSite() {
+  if (configState.applying) return;
+  const { apiBase } = authConfig();
+  const token = currentSessionToken();
+  if (!apiBase || !token) {
+    setConfigStatus("Entre com o Discord pelo site para aplicar as preferências diretamente.", true);
+    updateConfigApplyState();
+    return;
+  }
+  const built = buildPreferencesPayload();
+  if (!built.ok) {
+    if (built.empty) setConfigStatus("Nenhuma alteração para aplicar.");
+    else setConfigStatus(built.error, true);
+    return;
+  }
+  configState.applying = true;
+  updateConfigApplyState();
+  try {
+    const response = await fetch(`${apiBase}/api/me/preferences`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(built.payload),
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    if (response.status === 401) {
+      clearSession();
+      showOAuth("Sua sessão expirou. Entre novamente com o Discord.");
+      return;
+    }
+    if (!response.ok || !data || data.ok !== true) {
+      const detail = data && data.error ? data.error : `HTTP ${response.status}`;
+      setConfigStatus(`Não foi possível aplicar pelo site: ${detail}`, true);
+      return;
+    }
+    const revision = Number.isFinite(data.revision) ? data.revision : configState.serverRevision;
+    configState.serverPreferences = normalizeServerPreferences(data.preferences);
+    configState.serverRevision = revision;
+    configState.serverUpdatedAt = typeof data.updatedAt === "string" ? data.updatedAt : null;
+    if (data.unchanged) {
+      setConfigStatus(`Preferências já estavam iguais no servidor (revisão ${revision}).`);
+    } else {
+      setConfigStatus(
+        `Preferências aplicadas pelo site (revisão ${revision}). O bot aplica em até ~20 segundos.`
+      );
+    }
+  } catch (error) {
+    setConfigStatus(
+      `Não foi possível aplicar pelo site: ${error && error.message ? error.message : error}.`,
+      true
+    );
+  } finally {
+    configState.applying = false;
+    updateConfigApplyState();
+  }
+}
+
 function generateConfigCommands() {
   const values = collectConfigValues();
   const commands = [];
-  for (const [id, build] of CONFIG_TEXT_FIELDS) {
-    if (values[id]) commands.push(build(values[id]));
-  }
-  for (const [id, command, option] of CONFIG_SELECT_FIELDS) {
-    if (values[id]) commands.push(`/set ${command} ${option}:${values[id]}`);
+  for (const [id, build] of CONFIG_COMMAND_PLAN) {
+    if ((id === "config-pitch" || id === "config-volume") && configState.editingMode !== "edge") continue;
+    const value = values[id];
+    if (value) commands.push(build(value));
   }
   return commands;
 }
@@ -918,9 +1703,11 @@ function renderBotCommands() {
   }
 }
 
-function setConfigStatus(message) {
+function setConfigStatus(message, isError) {
   const status = $("config-status");
-  if (status) status.textContent = message || "";
+  if (!status) return;
+  status.textContent = message || "";
+  status.classList.toggle("error", Boolean(isError));
 }
 
 async function copyToClipboard(text, button, label) {
@@ -935,11 +1722,47 @@ async function copyToClipboard(text, button, label) {
   }, 1600);
 }
 
+function initCatalogControls() {
+  const modes = modeList();
+  const translationSelect = $("config-translation-lang");
+  if (translationSelect) {
+    translationSelect.replaceChildren();
+    appendOption(translationSelect, "", "Manter como está");
+    for (const lang of translationLangList()) {
+      appendOption(translationSelect, lang.code, `${lang.name || lang.code} (${lang.code})`);
+    }
+  }
+  const modeSelect = $("config-mode");
+  if (modeSelect) {
+    modeSelect.replaceChildren();
+    appendOption(modeSelect, "", "Manter como está (padrão do servidor)");
+    for (const mode of modes) {
+      appendOption(modeSelect, mode.value, `${mode.value} — ${mode.label || mode.value}`);
+    }
+  }
+  const serverModeSelect = $("config-server-mode");
+  if (serverModeSelect) {
+    serverModeSelect.replaceChildren();
+    appendOption(serverModeSelect, "", "Manter como está");
+    for (const mode of modes) {
+      appendOption(serverModeSelect, mode.value, `${mode.value} — ${mode.label || mode.value}`);
+    }
+  }
+  applyConfigValues({});
+  updateConfigApplyState();
+}
+
 function resetConfigUI() {
   configState.userId = "";
   configState.selectedGuild = "";
   configState.inviteGuildId = "";
   configState.manageableGuilds = [];
+  resetServerPreferences();
+  configState.modeSelected = "";
+  configState.editingMode = "edge";
+  configState.voiceFilter = "";
+  configState.presets = emptyStringPresets();
+  configState.applying = false;
   const select = $("config-guild");
   if (select) select.replaceChildren();
   const note = $("config-guild-note");
@@ -954,6 +1777,7 @@ function resetConfigUI() {
   $("config-empty").classList.remove("hidden");
   $("config-copy").disabled = true;
   setConfigStatus("");
+  updateConfigApplyState();
 }
 
 function renderBotConfig(record, manageableGuilds, options) {
@@ -1041,6 +1865,7 @@ function renderBotConfig(record, manageableGuilds, options) {
   loadSavedConfigForCurrent();
   renderConfigCommands();
   setConfigStatus("");
+  updateConfigApplyState();
 }
 
 /* -------------------------------------- registros locais (painel admin) */
@@ -1138,6 +1963,8 @@ async function loadServerProfile(apiBase) {
         ? "Código enviado ao painel administrativo junto com este convite do bot."
         : "Código enviado ao painel administrativo junto com este login."
     );
+    // Preferências de voz do utilizador no servidor de login (não fatal: rota pode não existir).
+    await fetchServerPreferences(apiBase);
     renderBotConfig(record, manageableGuilds, { fromCache: Boolean(record.guildsFromCache) });
   } catch (error) {
     $("profile-display").textContent = "Não foi possível carregar o perfil";
@@ -1410,7 +2237,7 @@ function bindEvents() {
     });
   }
 
-  for (const [id] of CONFIG_TEXT_FIELDS) {
+  for (const id of CONFIG_TEXT_FIELDS) {
     const input = $(id);
     if (input) {
       input.addEventListener("input", () => {
@@ -1419,7 +2246,7 @@ function bindEvents() {
       });
     }
   }
-  for (const [id] of CONFIG_SELECT_FIELDS) {
+  for (const id of CONFIG_SELECT_FIELDS) {
     const select = $(id);
     if (select) {
       select.addEventListener("change", () => {
@@ -1428,11 +2255,69 @@ function bindEvents() {
       });
     }
   }
+  const modeSelect = $("config-mode");
+  if (modeSelect) {
+    modeSelect.addEventListener("change", () => {
+      syncPresetFromText();
+      configState.modeSelected = isKnownMode(modeSelect.value) ? modeSelect.value : "";
+      configState.voiceFilter = "";
+      configState.editingMode = resolveEditingMode();
+      renderPersonalConfig();
+      renderConfigCommands();
+      setConfigStatus("");
+    });
+  }
+  const languageSelect = $("config-voice-language");
+  if (languageSelect) {
+    languageSelect.addEventListener("change", () => {
+      configState.voiceFilter = String(languageSelect.value || "");
+      applyLanguageChoice(configState.voiceFilter);
+      renderPersonalConfig();
+      renderConfigCommands();
+      setConfigStatus("");
+    });
+  }
+  const voiceSelect = $("config-voice");
+  if (voiceSelect) {
+    voiceSelect.addEventListener("change", () => {
+      syncPresetFromText();
+      renderConfigCommands();
+      setConfigStatus("");
+    });
+  }
+  for (const [field, textId, rangeId] of [
+    ["speaking_rate", "config-speaking-rate", "config-speaking-rate-range"],
+    ["pitch", "config-pitch", "config-pitch-range"],
+    ["volume", "config-volume", "config-volume-range"],
+  ]) {
+    const text = $(textId);
+    const range = $(rangeId);
+    const refresh = () => {
+      syncPresetFromText();
+      if (field === "speaking_rate") {
+        updateRangeControl(textId, rangeId, rateSpecFor(resolveEditingMode()), false);
+      } else if (field === "pitch") {
+        updateRangeControl(textId, rangeId, pitchSpec(), true);
+      } else {
+        updateRangeControl(textId, rangeId, volumeSpec(), true);
+      }
+      renderConfigCommands();
+      setConfigStatus("");
+    };
+    if (text) text.addEventListener("input", refresh);
+    if (range) {
+      range.addEventListener("input", () => {
+        if (text) text.value = String(range.value);
+        refresh();
+      });
+    }
+  }
   $("config-guild").addEventListener("change", () => {
     configState.selectedGuild = $("config-guild").value || "";
     loadSavedConfigForCurrent();
     renderConfigCommands();
     setConfigStatus("");
+    updateConfigApplyState();
   });
   $("invite-guild").addEventListener("change", () => {
     configState.inviteGuildId = $("invite-guild").value || "";
@@ -1466,6 +2351,12 @@ function bindEvents() {
     renderConfigCommands();
     setConfigStatus("Preferências removidas.");
   });
+  const applyButton = $("config-apply");
+  if (applyButton) {
+    applyButton.addEventListener("click", () => {
+      void applyPreferencesFromSite();
+    });
+  }
   $("config-copy").addEventListener("click", async () => {
     const commands = generateConfigCommands();
     if (!commands.length) {
@@ -1511,6 +2402,7 @@ function logoutServerSession() {
 }
 
 async function init() {
+  initCatalogControls();
   bindEvents();
   renderBotCommands();
   renderAuthMode();

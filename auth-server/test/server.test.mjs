@@ -26,6 +26,7 @@ import {
   parseAdminConfig,
   syncEncryptedBlobToGithub,
 } from "../github-sync.mjs";
+import { JsonAuthDb } from "../db.mjs";
 
 const SITE = "https://mundumignotum.github.io/ttsbot-free/";
 const REDIRECT_URI = "https://auth.example.test/oauth/callback";
@@ -997,4 +998,338 @@ test("github-sync no servidor: sem GITHUB_TOKEN, /api/admin/sync retorna 400 e h
   ).json();
   assert.equal(records.github.enabled, false);
   assert.equal(records.github.state, "disabled");
+});
+
+/* ------------------------------------------------- preferencias de voz */
+
+async function loginSession(base) {
+  const start = await startOAuth(base, { flow: "login", return_to: SITE });
+  const state = start.url.searchParams.get("state");
+  const callback = await finishOAuth(base, state);
+  const handoff = new URL(callback.location).searchParams.get("handoff");
+  const exchange = await fetch(`${base}/api/handoff`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: handoff }),
+  });
+  assert.equal(exchange.status, 200);
+  const body = await exchange.json();
+  return { token: body.token, userId: body.record.userId };
+}
+
+function emptyPrefs() {
+  return {
+    mode: null,
+    presets: {
+      edge: { voice: null, speaking_rate: null, pitch: null, volume: null },
+      gtts: { voice: null, speaking_rate: null },
+      espeak: { voice: null, speaking_rate: null },
+    },
+  };
+}
+
+test("preferencias: GET inicia vazia, PUT valida, mescla, reseta e so revisa quando muda", async (t) => {
+  const { base, dbPath } = await startServer(t);
+  const { token } = await loginSession(base);
+  const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+  // Sem sessao: 401.
+  assert.equal((await fetch(`${base}/api/me/preferences`)).status, 401);
+  assert.equal(
+    (await fetch(`${base}/api/me/preferences`, { method: "PUT", body: "{}" })).status,
+    401
+  );
+
+  const initial = await (await fetch(`${base}/api/me/preferences`, { headers: auth })).json();
+  assert.deepEqual(initial, {
+    ok: true,
+    revision: 0,
+    preferences: emptyPrefs(),
+    updatedAt: null,
+  });
+
+  const put = async (payload) =>
+    fetch(`${base}/api/me/preferences`, {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify(payload),
+    });
+
+  // Primeiro PUT: define modo e preset edge.
+  let response = await put({
+    mode: "edge",
+    presets: {
+      edge: { voice: "pt-BR-FranciscaNeural", speaking_rate: 1.25, pitch: 10, volume: -20 },
+    },
+  });
+  assert.equal(response.status, 200);
+  let body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.unchanged, false);
+  assert.equal(body.revision, 1);
+  assert.ok(body.updatedAt);
+  assert.deepEqual(body.preferences, {
+    mode: "edge",
+    presets: {
+      edge: { voice: "pt-BR-FranciscaNeural", speaking_rate: 1.25, pitch: 10, volume: -20 },
+      gtts: { voice: null, speaking_rate: null },
+      espeak: { voice: null, speaking_rate: null },
+    },
+  });
+
+  // Repetir o mesmo PUT nao sobe a revisao.
+  response = await put({
+    mode: "edge",
+    presets: {
+      edge: { voice: "pt-BR-FranciscaNeural", speaking_rate: 1.25, pitch: 10, volume: -20 },
+    },
+  });
+  body = await response.json();
+  assert.equal(body.unchanged, true);
+  assert.equal(body.revision, 1);
+
+  // Reset parcial com null e "" mantem os outros campos.
+  response = await put({ presets: { edge: { pitch: null, volume: "" } } });
+  body = await response.json();
+  assert.equal(body.revision, 2);
+  assert.deepEqual(body.preferences.presets.edge, {
+    voice: "pt-BR-FranciscaNeural",
+    speaking_rate: 1.25,
+    pitch: null,
+    volume: null,
+  });
+  assert.equal(body.preferences.mode, "edge");
+
+  // Outro modo nao apaga o preset edge.
+  response = await put({
+    mode: "gtts",
+    presets: { gtts: { voice: "pt", speaking_rate: 1.5 }, espeak: { speaking_rate: 150 } },
+  });
+  body = await response.json();
+  assert.equal(body.revision, 3);
+  assert.equal(body.preferences.mode, "gtts");
+  assert.equal(body.preferences.presets.gtts.voice, "pt");
+  assert.equal(body.preferences.presets.gtts.speaking_rate, 1.5);
+  assert.equal(body.preferences.presets.espeak.speaking_rate, 150);
+  assert.equal(body.preferences.presets.espeak.voice, null);
+  assert.equal(body.preferences.presets.edge.voice, "pt-BR-FranciscaNeural");
+
+  // Reset do modo (null) e depois repetido sem mudanca.
+  body = await (await put({ mode: null })).json();
+  assert.equal(body.revision, 4);
+  assert.equal(body.preferences.mode, null);
+  body = await (await put({ mode: null })).json();
+  assert.equal(body.unchanged, true);
+  assert.equal(body.revision, 4);
+
+  // Validacao: tudo abaixo e 400 e nao mexe na revisao.
+  const invalidPayloads = [
+    { foo: 1 },
+    { mode: "nope" },
+    { mode: 123 },
+    { presets: [] },
+    { presets: { edge: null } },
+    { presets: { nope: { voice: "x" } } },
+    { presets: { edge: { unknown: 1 } } },
+    { presets: { gtts: { pitch: 5 } } },
+    { presets: { espeak: { volume: 5 } } },
+    { presets: { edge: { voice: "voz invalida!" } } },
+    { presets: { edge: { voice: "x".repeat(81) } } },
+    { presets: { edge: { voice: 123 } } },
+    { presets: { edge: { speaking_rate: "1" } } },
+    { presets: { edge: { speaking_rate: 0.2 } } },
+    { presets: { edge: { speaking_rate: 4.5 } } },
+    { presets: { espeak: { speaking_rate: 10 } } },
+    { presets: { espeak: { speaking_rate: 500 } } },
+    { presets: { edge: { pitch: 51 } } },
+    { presets: { edge: { pitch: -51 } } },
+    { presets: { edge: { pitch: 1.5 } } },
+    { presets: { edge: { volume: 101 } } },
+    { presets: { edge: { volume: -91 } } },
+    { presets: { edge: { volume: 2.5 } } },
+  ];
+  for (const payload of invalidPayloads) {
+    response = await put(payload);
+    assert.equal(response.status, 400, `deveria recusar ${JSON.stringify(payload)}`);
+    body = await response.json();
+    assert.equal(body.ok, false);
+    assert.ok(body.error);
+  }
+  body = await (await fetch(`${base}/api/me/preferences`, { headers: auth })).json();
+  assert.equal(body.revision, 4);
+  assert.equal(body.preferences.mode, null);
+
+  // Persistencia: recarregar o banco mantem preferencias e revisao.
+  const reloaded = new JsonAuthDb(dbPath);
+  assert.equal(reloaded.getPrefsRevision(), 4);
+  assert.equal(reloaded.getPreferences("1001").presets.edge.voice, "pt-BR-FranciscaNeural");
+  assert.equal(reloaded.getPreferences("9999"), null);
+});
+
+test("preferencias: revisao por utilizador e /api/bot/preferences entrega somente mudancas desde since", async (t) => {
+  const secret = "bot-secret-1234567890";
+  const { base, db, discord } = await startServer(t, { env: { BOT_SYNC_SECRET: secret } });
+
+  const health = await (await fetch(`${base}/health`)).json();
+  assert.equal(health.botSync.enabled, true);
+  assert.equal(JSON.stringify(health).includes(secret), false);
+
+  // Utilizador A (1001) salva preferencias -> revisao 1.
+  const alice = await loginSession(base);
+  const put = (token, payload) =>
+    fetch(`${base}/api/me/preferences`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  let response = await put(alice.token, {
+    mode: "edge",
+    presets: { edge: { voice: "pt-BR-AntonioNeural", speaking_rate: 1.1 } },
+  });
+  assert.equal((await response.json()).revision, 1);
+
+  // Utilizador B (2002) salva preferencias -> revisao 2.
+  discord.state.user = { ...discord.state.user, id: "2002", username: "bob", global_name: "Bob" };
+  const bob = await loginSession(base);
+  assert.equal(bob.userId, "2002");
+  response = await put(bob.token, { mode: "gtts", presets: { gtts: { voice: "en" } } });
+  assert.equal((await response.json()).revision, 2);
+
+  // Cada utilizador ve apenas a propria preferencia e a propria revisao.
+  const alicePrefs = await (
+    await fetch(`${base}/api/me/preferences`, { headers: { Authorization: `Bearer ${alice.token}` } })
+  ).json();
+  assert.equal(alicePrefs.revision, 1);
+  assert.equal(alicePrefs.preferences.mode, "edge");
+  const bobPrefs = await (
+    await fetch(`${base}/api/me/preferences`, { headers: { Authorization: `Bearer ${bob.token}` } })
+  ).json();
+  assert.equal(bobPrefs.revision, 2);
+  assert.equal(bobPrefs.preferences.mode, "gtts");
+  assert.equal(bobPrefs.preferences.presets.edge.voice, null);
+
+  // Bot: 401 sem segredo ou com segredo errado.
+  assert.equal((await fetch(`${base}/api/bot/preferences`)).status, 401);
+  assert.equal(
+    (await fetch(`${base}/api/bot/preferences`, { headers: { "X-Bot-Secret": "errado-1234567890" } }))
+      .status,
+    401
+  );
+  assert.equal(
+    (await fetch(`${base}/api/bot/preferences`, { headers: { "X-Bot-Secret": "curto" } })).status,
+    401
+  );
+  // Bot: 400 para since invalido.
+  for (const bad of ["abc", "-1", "1.5", "", "1e3", "99999999999999999"]) {
+    const badResponse = await fetch(`${base}/api/bot/preferences?since=${encodeURIComponent(bad)}`, {
+      headers: { "X-Bot-Secret": secret },
+    });
+    assert.equal(badResponse.status, 400, `since=${JSON.stringify(bad)} deveria ser 400`);
+  }
+
+  const botGet = async (since) => {
+    const query = since === undefined ? "" : `?since=${since}`;
+    const res = await fetch(`${base}/api/bot/preferences${query}`, {
+      headers: { "X-Bot-Secret": secret },
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  // since=0 (ou omitido) devolve os dois, em ordem de revisao.
+  let pull = await botGet(0);
+  assert.equal(pull.ok, true);
+  assert.equal(pull.revision, 2);
+  assert.deepEqual(
+    pull.preferences.map((entry) => [entry.userId, entry.rev]),
+    [
+      ["1001", 1],
+      ["2002", 2],
+    ]
+  );
+  assert.deepEqual(pull.preferences[0].presets.edge, {
+    voice: "pt-BR-AntonioNeural",
+    speaking_rate: 1.1,
+    pitch: null,
+    volume: null,
+  });
+  assert.equal(pull.preferences[0].mode, "edge");
+  assert.ok(pull.preferences[0].updatedAt);
+  assert.equal(pull.preferences[1].presets.gtts.voice, "en");
+  assert.equal(JSON.stringify(pull).includes(secret), false);
+  assert.deepEqual((await botGet(undefined)).preferences.length, 2);
+
+  // since=1 devolve so o B; since=2 devolve vazio.
+  pull = await botGet(1);
+  assert.equal(pull.revision, 2);
+  assert.deepEqual(
+    pull.preferences.map((entry) => entry.userId),
+    ["2002"]
+  );
+  pull = await botGet(2);
+  assert.equal(pull.revision, 2);
+  assert.deepEqual(pull.preferences, []);
+
+  // Nova alteracao do A -> revisao 3; since=2 devolve so o A atualizado.
+  response = await put(alice.token, { mode: null, presets: { edge: { pitch: 15 } } });
+  assert.equal((await response.json()).revision, 3);
+  pull = await botGet(2);
+  assert.equal(pull.revision, 3);
+  assert.equal(pull.preferences.length, 1);
+  assert.equal(pull.preferences[0].userId, "1001");
+  assert.equal(pull.preferences[0].mode, null);
+  assert.equal(pull.preferences[0].presets.edge.pitch, 15);
+  assert.equal(pull.preferences[0].presets.edge.voice, "pt-BR-AntonioNeural");
+
+  // Servidor "resetado" (banco vazio): revisao volta a 0 e o bot detecta pelo revision.
+  db.state.preferences = {};
+  db.state.meta.prefsRevision = 0;
+  pull = await botGet(3);
+  assert.equal(pull.revision, 0);
+  assert.deepEqual(pull.preferences, []);
+});
+
+test("preferencias: sem BOT_SYNC_SECRET retorna 503, health mostra desativado e config valida o segredo", async (t) => {
+  const { base } = await startServer(t);
+  const health = await (await fetch(`${base}/health`)).json();
+  assert.deepEqual(health.botSync, { enabled: false });
+
+  const response = await fetch(`${base}/api/bot/preferences`, {
+    headers: { "X-Bot-Secret": "qualquer-coisa-123456" },
+  });
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.ok, false);
+  assert.match(body.error, /BOT_SYNC_SECRET/);
+
+  assert.throws(() => loadConfig(baseEnv({ BOT_SYNC_SECRET: "curto" })), /BOT_SYNC_SECRET/);
+  assert.throws(
+    () => loadConfig(baseEnv({ BOT_SYNC_SECRET: "x".repeat(513) })),
+    /BOT_SYNC_SECRET/
+  );
+  assert.equal(loadConfig(baseEnv({ BOT_SYNC_SECRET: "x".repeat(16) })).botSyncSecret.length, 16);
+  assert.equal(loadConfig(baseEnv({})).botSyncSecret, "");
+});
+
+test("CORS permite PUT em /api/me/preferences para origens permitidas", async (t) => {
+  const { base } = await startServer(t);
+  const preflight = await fetch(`${base}/api/me/preferences`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://mundumignotum.github.io",
+      "Access-Control-Request-Method": "PUT",
+      "Access-Control-Request-Headers": "authorization, content-type",
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "https://mundumignotum.github.io");
+  assert.match(preflight.headers.get("access-control-allow-methods") || "", /PUT/);
+  assert.match(preflight.headers.get("access-control-allow-headers") || "", /Authorization/i);
+  assert.match(preflight.headers.get("access-control-allow-headers") || "", /Content-Type/i);
+
+  const blocked = await fetch(`${base}/api/me/preferences`, {
+    method: "PUT",
+    headers: { Origin: "https://evil.example" },
+  });
+  assert.equal(blocked.status, 403);
 });

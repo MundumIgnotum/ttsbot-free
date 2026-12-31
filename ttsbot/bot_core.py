@@ -17,6 +17,7 @@ from .config import Config
 from .constants import BAN_MESSAGE, RED
 from .database import Database
 from .player import PlayerManager
+from .prefs_sync import PreferencesSync
 from .tts.engines import Synthesizer
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ class TTSBot(commands.Bot):
         self.session: aiohttp.ClientSession | None = None
         self.start_time = time.time()
         self.gtts_disabled = False
+        self.prefs_sync = PreferencesSync(self)
 
         self.add_check(self._global_check)
         self.tree.interaction_check = self._tree_check
@@ -215,6 +217,7 @@ class TTSBot(commands.Bot):
             log.info("Loaded extension %s", extension)
 
         await self.sync_commands()
+        await self.prefs_sync.start()
 
     async def sync_commands(
         self, *, global_sync: bool | None = None
@@ -254,6 +257,10 @@ class TTSBot(commands.Bot):
         )
 
     async def close(self) -> None:
+        try:
+            await self.prefs_sync.stop()
+        except Exception:
+            log.exception("Error stopping preference sync")
         try:
             await self.players.close_all()
         except Exception:

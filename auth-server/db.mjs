@@ -9,6 +9,8 @@
  *   handoffs       -> hash do codigo de handoff -> { userId, recordId, returnTo, expiresAt }
  *   sessions       -> hash do token de sessao -> { userId, recordId, expiresAt }
  *   adminSessions  -> hash do token admin -> { expiresAt }
+ *   preferences    -> por Discord ID: { userId, rev, mode, presets, updatedAt }
+ *   meta           -> { prefsRevision } (contador global monotonico das preferencias)
  *
  * Tokens, codigos de handoff e states NUNCA sao gravados em texto claro aqui;
  * o servidor guarda apenas o hash SHA-256 (state e chave publica de uso unico
@@ -35,6 +37,8 @@ function emptyState() {
     handoffs: {},
     sessions: {},
     adminSessions: {},
+    preferences: {},
+    meta: { prefsRevision: 0 },
   };
 }
 
@@ -65,6 +69,11 @@ export class JsonAuthDb {
     base.handoffs = isObject(parsed.handoffs) ? parsed.handoffs : {};
     base.sessions = isObject(parsed.sessions) ? parsed.sessions : {};
     base.adminSessions = isObject(parsed.adminSessions) ? parsed.adminSessions : {};
+    base.preferences = isObject(parsed.preferences) ? parsed.preferences : {};
+    base.meta = isObject(parsed.meta) ? parsed.meta : {};
+    const prefsRevision = base.meta.prefsRevision;
+    base.meta.prefsRevision =
+      Number.isFinite(prefsRevision) && prefsRevision > 0 ? Math.floor(prefsRevision) : 0;
     return base;
   }
 
@@ -243,5 +252,41 @@ export class JsonAuthDb {
 
   listUsers() {
     return clone(Object.values(this.state.users));
+  }
+
+  /* --------------------------------------------------------- preferências */
+  getPrefsRevision() {
+    const revision = this.state.meta && this.state.meta.prefsRevision;
+    return Number.isFinite(revision) && revision > 0 ? Math.floor(revision) : 0;
+  }
+
+  getPreferences(userId) {
+    const entry = this.state.preferences[String(userId)];
+    return isObject(entry) ? clone(entry) : null;
+  }
+
+  putPreferences(userId, { mode, presets, updatedAt } = {}) {
+    const key = String(userId);
+    const revision = this.getPrefsRevision() + 1;
+    const entry = {
+      userId: key,
+      rev: revision,
+      mode: mode === undefined ? null : mode,
+      presets: isObject(presets) ? clone(presets) : {},
+      updatedAt: typeof updatedAt === "string" && updatedAt ? updatedAt : new Date().toISOString(),
+    };
+    this.state.preferences[key] = entry;
+    if (!isObject(this.state.meta)) this.state.meta = {};
+    this.state.meta.prefsRevision = revision;
+    this.save();
+    return clone(entry);
+  }
+
+  listPreferencesSince(since = 0) {
+    const threshold = Number.isFinite(since) && since > 0 ? Math.floor(since) : 0;
+    return Object.values(this.state.preferences)
+      .filter((entry) => isObject(entry) && Number.isFinite(entry.rev) && entry.rev > threshold)
+      .sort((a, b) => a.rev - b.rev)
+      .map((entry) => clone(entry));
   }
 }

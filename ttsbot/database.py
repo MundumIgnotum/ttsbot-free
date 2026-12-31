@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS nicknames (
     name     TEXT,
     PRIMARY KEY (guild_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 GUILD_BOOL_FIELDS = frozenset(
@@ -359,4 +364,21 @@ class Database:
         await self.conn.execute(
             "DELETE FROM nicknames WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
         )
+        await self.conn.commit()
+
+    # -------------------------------------------------------------------- meta
+    async def get_meta(self, key: str) -> str | None:
+        cursor = await self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,))
+        row = await cursor.fetchone()
+        return row["value"] if row is not None else None
+
+    async def set_meta(self, key: str, value: str | None) -> None:
+        if value is None:
+            await self.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+        else:
+            await self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
         await self.conn.commit()

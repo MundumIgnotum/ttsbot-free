@@ -201,3 +201,31 @@ async def test_operations_before_connect_raise(tmp_path):
     with pytest.raises(RuntimeError):
         await database.get_guild(GUILD)
     await database.close()  # closing a never-connected database is fine
+
+
+async def test_meta_roundtrip_and_delete(db):
+    assert await db.get_meta("prefs_sync_revision") is None
+    await db.set_meta("prefs_sync_revision", "0")
+    assert await db.get_meta("prefs_sync_revision") == "0"
+    await db.set_meta("prefs_sync_revision", "7")
+    assert await db.get_meta("prefs_sync_revision") == "7"
+    await db.set_meta("other", "x")
+    assert await db.get_meta("prefs_sync_revision") == "7"
+    await db.set_meta("prefs_sync_revision", None)
+    assert await db.get_meta("prefs_sync_revision") is None
+    assert await db.get_meta("other") == "x"
+
+
+async def test_meta_survives_reconnect(tmp_path):
+    path = tmp_path / "meta.db"
+    first = Database(path)
+    await first.connect()
+    await first.set_meta("prefs_sync_revision", "42")
+    await first.close()
+
+    second = Database(path)
+    await second.connect()
+    try:
+        assert await second.get_meta("prefs_sync_revision") == "42"
+    finally:
+        await second.close()

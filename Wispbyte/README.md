@@ -73,6 +73,16 @@ Variáveis mais importantes:
 | `CACHE_MAX_MB` | `64` | O padrão é 256 MB; no plano grátis (1 GB de disco) 64 MB é mais seguro. |
 | `BOT_NAME` | `Legere Bot` | Opcional. |
 | `LOG_LEVEL` | `INFO` | Opcional (`DEBUG` para investigar problemas). |
+| `AUTH_SERVER_URL` | `https://legere-auth.wispbyte.app` | Opcional. URL pública do `auth-server/` (sem barra no final). Ativa a busca das preferências aplicadas pelo botão **Aplicar pelo site**. |
+| `BOT_SYNC_SECRET` | segredo de 16 a 512 caracteres | Opcional, porém **obrigatório** para o site enviar preferências ao bot. Use exatamente o mesmo valor cadastrado no `.env` do `auth-server/` (ex.: `openssl rand -hex 32`). Vazio ou com menos de 16 caracteres desliga a sincronização. |
+| `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional. De quantos em quantos segundos o bot consulta o servidor de login (5 a 3600; padrão 20). |
+
+Como o site chega ao bot: o botão **Aplicar pelo site** (configurador em `docs/`) grava as preferências pessoais de voz no
+`auth-server/`; o bot consulta `GET /api/bot/preferences` a cada `AUTH_SYNC_INTERVAL_SECONDS` e aplica no SQLite local
+(`Wispbyte/data/ttsbot.db`) sem precisar reiniciar. Os comandos `/set` no Discord continuam funcionando normalmente. Se
+`AUTH_SERVER_URL` ou `BOT_SYNC_SECRET` estiverem vazios/ inválidos, o console mostra
+`Preference sync disabled (set AUTH_SERVER_URL and BOT_SYNC_SECRET to enable)` e o resto do bot funciona igual. Ao aplicar
+mudanças, aparece `Applied N voice preference update(s) from the site (revision R)`.
 
 ### 5. Iniciar e conferir o console
 
