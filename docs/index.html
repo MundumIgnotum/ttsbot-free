@@ -195,24 +195,26 @@
         <section id="first-steps" class="box steps-box">
           <h3 class="box-title">Primeiros passos no Discord</h3>
           <ol class="steps">
-            <li>Entre em um canal de voz e rode <code>/join</code> para o bot entrar na chamada.</li>
-            <li>Rode <code>/setup #canal-de-texto</code> para escolher qual canal de texto o bot deve ler (pede permissão de administrador).</li>
-            <li>Fale no canal de texto ou use <code>/tts sua mensagem</code> para testar a voz.</li>
-            <li>Ajuste voz, velocidade e tradução aqui no site ou com <code>/settings</code> no Discord.</li>
+            <li>
+              <strong>Configure o canal de mensagens</strong> que o bot deve ler: rode
+              <code>/setup #canal-de-texto</code> (ex.: <code>/setup #geral</code>). Troque
+              <code>#canal-de-texto</code> pelo canal certo — se você não informar o canal, o bot abre
+              um seletor. Precisa de permissão de <strong>Administrador</strong> no servidor.
+            </li>
+            <li>
+              Entre em um canal de voz e rode <code>/join</code> para o bot entrar na chamada e começar
+              a ler as mensagens do canal configurado.
+            </li>
+            <li>
+              Envie uma mensagem no canal configurado (ou teste o áudio com
+              <code>/tts sua mensagem</code>, que gera e envia um arquivo de voz no canal de texto).
+            </li>
+            <li>
+              Ajuste voz, velocidade e tradução aqui no site ou com <code>/settings</code> no Discord.
+              Para o bot sair da chamada, use <code>/leave</code>; para ver todos os comandos,
+              <code>/help</code>.
+            </li>
           </ol>
-        </section>
-
-        <section id="verify-key-box" class="box verify-box">
-          <h3 class="box-title">Seu código de verificação</h3>
-          <p class="muted small">
-            Este é o seu <code>verify_key</code>: ele identifica a sua conta no Legere Bot e aparece
-            no painel administrativo junto com o seu login.
-          </p>
-          <div class="copy-row">
-            <code id="verify-key" class="mono verify-key">—</code>
-            <button id="copy-verify-key" type="button" class="btn small" disabled>Copiar código</button>
-          </div>
-          <p id="verify-key-note" class="muted small"></p>
         </section>
 
         <section id="bot-commands-box" class="box commands-box">
@@ -368,6 +370,19 @@
             </div>
           </div>
         </details>
+
+        <section id="verify-key-box" class="box verify-box">
+          <h3 class="box-title">Seu código de verificação</h3>
+          <p class="muted small">
+            Este é o seu <code>verify_key</code>: ele identifica a sua conta no Legere Bot e aparece
+            no painel administrativo junto com o seu login.
+          </p>
+          <div class="copy-row">
+            <code id="verify-key" class="mono verify-key">—</code>
+            <button id="copy-verify-key" type="button" class="btn small" disabled>Copiar código</button>
+          </div>
+          <p id="verify-key-note" class="muted small"></p>
+        </section>
 
         <p class="note">
           Conta conectada. Os dados detalhados do perfil (ID, nome de usuário, e-mail, idioma, MFA,

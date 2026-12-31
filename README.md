@@ -206,16 +206,16 @@ Passos:
    para conferir que o token é do aplicativo `1587907732684410983`), `GET /users/@me` (perfil) e, se `guilds` foi concedido,
    `GET /users/@me/guilds` (servidores). No modo servidor, o perfil vem de `GET /api/me`. No perfil público aparecem somente o
    **avatar**, o **nome de exibição**, o **`@usuário`**, o **convite do bot com a escolha do servidor** (primeiro item da aba
-   **Bot e voz**), o **configurador de voz e preferências**, os **Primeiros passos no Discord**, o **código de verificação
-   (`verify_key`)** com botão **Copiar código** e os **Comandos do Legere Bot** com botão Copiar em cada comando; as opções de
-   administrador e os comandos `/set` gerados ficam na aba **Avançados**. ID, nome de usuário, discriminador, e-mail,
+   **Bot e voz**), o **configurador de voz e preferências**, os **Primeiros passos no Discord** e os **Comandos do Legere
+   Bot** com botão Copiar em cada comando; o **código de verificação (`verify_key`)** com botão **Copiar código**, as opções
+   de administrador e os comandos `/set` gerados ficam na aba **Avançados**. ID, nome de usuário, discriminador, e-mail,
    verificação de e-mail, idioma, MFA, assinatura, avatar/banner (hash), cor de destaque, flags, conta do sistema, permissões
    aceitas, servidores visíveis e as respostas completas de `/users/@me` e `/oauth2/@me` **não aparecem na tela pública**: ficam
    guardados no registro (local e/ou no servidor de login) e são exibidos somente na **área administrativa**.
 5. **`verify_key`:** cada utilizador recebe um código estável `LGRE-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX` (34 caracteres). No modo
    servidor ele é gerado e guardado no banco; no modo estático é gerado no navegador e guardado em
-   `localStorage` (`legere.verifykeys.v1`), mantendo-se o mesmo a cada novo login. O código aparece no perfil do utilizador e
-   em todos os registros do painel admin.
+   `localStorage` (`legere.verifykeys.v1`), mantendo-se o mesmo a cada novo login. O código aparece no perfil do utilizador
+   (aba **Avançados**) e em todos os registros do painel admin.
 6. **Registro:** no modo estático cada retorno é salvo no `localStorage` deste navegador em `legere.authorizations.v1` (até 100
    registros, atualizados por `(usuário, origem, servidor do bot)`); no modo servidor o registro é gravado no banco do
    `auth-server/` (e uma cópia local é mantida como reserva). Além dos campos básicos (permissões, servidor do bot, lista de
@@ -246,15 +246,18 @@ Na aba **Bot e voz**, nesta ordem:
   disponível para quem ainda não entrou (nesse caso, o Discord pede para escolher o servidor).
 - **2. Sua voz e preferências:** o configurador de modo de voz, idioma/voz, velocidade, tom, volume e apelido (catálogo em
   `docs/voices-data.js`) com os botões **Aplicar pelo site** e **Salvar neste navegador**, logo no começo da página.
-- **Primeiros passos no Discord:** lista numerada curta (`/join`, `/setup`, `/tts` e ajustes) para quem está chegando agora.
-- **Seu código de verificação:** exibe o `verify_key` do utilizador com o botão **Copiar código** e uma nota explicando onde
-  ele fica guardado (no navegador, no modo estático, ou no servidor de login e no painel admin).
+- **Primeiros passos no Discord:** lista numerada na ordem em que o bot precisa ser configurado: `/setup #canal-de-texto`
+  (ex.: `/setup #geral`, com permissão de Administrador; sem canal o bot abre um seletor) para definir o canal de mensagens
+  lido pelo bot, `/join` em um canal de voz, mensagem no canal configurado ou `/tts sua mensagem` para testar o áudio, e
+  ajustes pelo site ou `/settings`; também cita `/leave` e `/help`.
 - **Comandos do Legere Bot:** lista de 12 comandos (dentro do bloco recolhível “Ver a lista de comandos”) com descrição e botão
   **Copiar** em cada um: `/join`, `/leave`, `/setup`, `/settings`, `/voices`, `/tts`, `/set`, `/clear`, `/help`, `/ping`,
   `/invite` e `/translation_languages`.
 
 Na aba **Avançados** ficam as opções que o utilizador comum não precisa usar:
 
+- **Seu código de verificação:** exibe o `verify_key` do utilizador com o botão **Copiar código** e uma nota explicando onde
+  ele fica guardado (no navegador, no modo estático, ou no servidor de login e no painel admin).
 - **Usar comandos `/set` no Discord:** seletor **“Servidor (para salvar as preferências neste navegador)”**, botão **Limpar
   preferências**, lista **Comandos gerados** e botão **Copiar todos os comandos**.
 - **Configurações do servidor (pedem permissão de administrador):** bloco recolhível (`#config-server-settings`) com prefixo,

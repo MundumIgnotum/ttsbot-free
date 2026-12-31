@@ -3,7 +3,8 @@
 Garante que, no perfil:
 - "Adicionar o Legere Bot ao seu servidor" aparece primeiro;
 - as opcoes de voz/preferencias vem logo em seguida (aba principal "Bot e voz");
-- as opcoes de administrador e os comandos /set ficam na aba "Avancados" (oculta por padrao).
+- as opcoes de administrador, o codigo de verificacao e os comandos /set ficam na aba "Avancados" (oculta por padrao);
+- os Primeiros passos mostram o /setup com exemplo de canal e o /join na ordem certa.
 """
 
 from __future__ import annotations
@@ -110,22 +111,39 @@ def test_add_bot_is_first_and_voice_options_come_right_after():
         assert _inside(parser, element_id, "profile-panel-main"), element_id
         assert not _inside(parser, element_id, "profile-panel-advanced"), element_id
 
-    # Ordem: convite do bot primeiro; voz/preferencias logo depois; depois passos, codigo e comandos.
+    # Ordem: convite do bot primeiro; voz/preferencias logo depois; depois passos e comandos.
     assert order["bot-invite-box"] < order["bot-config-box"]
     assert order["invite-bot"] < order["config-mode"]
     assert order["bot-config-box"] < order["config-apply"] < order["first-steps"]
-    assert order["first-steps"] < order["verify-key-box"] < order["bot-commands-box"]
-    assert _inside(parser, "verify-key-box", "profile-panel-main")
+    assert order["first-steps"] < order["bot-commands-box"]
     assert _inside(parser, "bot-commands-box", "profile-panel-main")
+
+    # O codigo de verificacao fica na aba Avancados, nao na aba principal.
+    assert not _inside(parser, "verify-key-box", "profile-panel-main")
 
     # Nada de configuracao de servidor ou /set antes da voz.
     for advanced_id in ("config-guild", "config-prefix", "config-commands"):
         assert order[advanced_id] > order["bot-config-box"], advanced_id
 
 
+def test_first_steps_shows_setup_channel_and_join_commands_in_order():
+    parser = _parse()
+    text = parser.text_of("first-steps")
+    assert _inside(parser, "first-steps", "profile-panel-main")
+    # O comando exato para configurar o canal de mensagens aparece com exemplo.
+    assert "/setup #canal-de-texto" in text
+    assert "/setup #geral" in text
+    # Demais comandos do fluxo inicial.
+    for command in ("/join", "/tts sua mensagem", "/settings", "/leave", "/help"):
+        assert command in text, command
+    # O /setup (configurar o canal) vem antes do /join.
+    assert text.index("/setup #canal-de-texto") < text.index("/join") < text.index("/tts sua mensagem")
+
+
 def test_advanced_options_are_in_the_advanced_tab():
     parser = _parse()
     advanced_ids = (
+        "verify-key-box", "verify-key", "copy-verify-key", "verify-key-note",
         "config-guild", "config-guild-note", "config-clear", "config-empty",
         "config-commands", "config-copy", "config-server-settings",
         "config-prefix", "config-required-prefix", "config-server-mode",
