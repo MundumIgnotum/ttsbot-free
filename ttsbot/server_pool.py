@@ -75,9 +75,20 @@ class ServerPool:
         self.local = bot.synth
         self._clock = clock
         config = bot.config
+        entries = list(getattr(config, "bot_servers", ()) or ())
+        if getattr(config, "is_cluster", False):
+            # No modo cluster BOT_SERVERS lista todos os nos, inclusive este:
+            # o no que esta rodando o bot sintetiza localmente (nao chama a si mesmo).
+            self_name = (getattr(config, "bot_server_name", "") or "").strip().casefold()
+            if self_name:
+                entries = [
+                    (name, url)
+                    for name, url in entries
+                    if name.strip().casefold() != self_name
+                ]
         self.nodes: list[BotServerNode] = [
             BotServerNode(name=name, url=url, order=index)
-            for index, (name, url) in enumerate(getattr(config, "bot_servers", ()) or ())
+            for index, (name, url) in enumerate(entries)
         ]
         self.secret: str | None = getattr(config, "bot_server_secret", None) or None
         self.mode: str = SELECTION_AUTO

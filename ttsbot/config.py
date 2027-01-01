@@ -14,9 +14,11 @@ from dotenv import load_dotenv
 # Limite de servidores do bot configurados (o menu do Discord aceita 25 opcoes;
 # 24 servidores + a opcao "Automatico" = 25).
 MAX_BOT_SERVERS = 24
-BOT_SERVER_MODES = frozenset({"bot", "worker"})
+BOT_SERVER_MODES = frozenset({"bot", "worker", "cluster"})
 _BOT_SERVER_SPLIT_RE = re.compile(r"[,;\r\n]+")
 _WORKER_MODE_ALIASES = frozenset({"worker", "node", "server", "tts"})
+_CLUSTER_MODE_ALIASES = frozenset({"cluster", "peer", "hybrid"})
+_FALSE_STRINGS = frozenset({"0", "false", "no", "off", "nao", "não"})
 
 
 def normalize_bot_server_url(value: str | None) -> str | None:
@@ -118,6 +120,12 @@ def _parse_float(value: str | None, default: float) -> float:
         return default
 
 
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() not in _FALSE_STRINGS
+
+
 def _parse_int_set(value: str | None) -> frozenset[int]:
     if not value:
         return frozenset()
@@ -149,7 +157,9 @@ class Config:
     auth_sync_interval_seconds: float = 20.0
     # Pool de servidores do bot (varias instancias deste bot gerando o audio TTS).
     # "bot" = instancia normal (conecta no Discord e escolhe um servidor);
-    # "worker" = instancia que so expoe GET /health e POST /synth via HTTP.
+    # "worker" = instancia que so expoe GET /health e POST /synth via HTTP;
+    # "cluster" = todas as instancias sao iguais (sem chefe): uma vira o bot do
+    # Discord por eleicao e as outras ficam de reserva gerando TTS.
     bot_server_mode: str = "bot"
     bot_server_name: str = ""
     bot_server_host: str = "0.0.0.0"
@@ -160,10 +170,19 @@ class Config:
     bot_server_ping_timeout_seconds: float = 3.0
     bot_server_synth_timeout_seconds: float = 45.0
     bot_servers: tuple[tuple[str, str], ...] = ()
+    # Modo cluster (BOT_SERVER_MODE=cluster): eleicao entre os pares de BOT_SERVERS.
+    bot_cluster_can_lead: bool = True
+    bot_cluster_heartbeat_seconds: float = 2.0
+    bot_cluster_lease_seconds: float = 6.0
+    bot_cluster_snapshot_interval_seconds: float = 5.0
 
     @property
     def is_worker(self) -> bool:
         return self.bot_server_mode == "worker"
+
+    @property
+    def is_cluster(self) -> bool:
+        return self.bot_server_mode == "cluster"
 
     @property
     def bot_server_pool_enabled(self) -> bool:
@@ -210,7 +229,12 @@ class Config:
         sync_interval = min(3600.0, max(5.0, sync_interval))
 
         server_mode_raw = os.getenv("BOT_SERVER_MODE", "").strip().lower()
-        server_mode = "worker" if server_mode_raw in _WORKER_MODE_ALIASES else "bot"
+        if server_mode_raw in _CLUSTER_MODE_ALIASES:
+            server_mode = "cluster"
+        elif server_mode_raw in _WORKER_MODE_ALIASES:
+            server_mode = "worker"
+        else:
+            server_mode = "bot"
         server_secret_raw = os.getenv("BOT_SERVER_SECRET", "").strip()
         server_secret = server_secret_raw if len(server_secret_raw) >= 16 else None
 
@@ -228,6 +252,12 @@ class Config:
                 break
         if server_port is None:
             server_port = 8080
+
+        cluster_heartbeat = _server_float("BOT_CLUSTER_HEARTBEAT_SECONDS", 2.0, 0.5, 30.0)
+        cluster_lease = _server_float("BOT_CLUSTER_LEASE_SECONDS", 6.0, 3.0, 120.0)
+        # O aluguel (lease) do lider precisa ser bem maior que o intervalo do
+        # batimento cardiaco; senao os seguidores disputam a lideranca a toa.
+        cluster_lease = min(120.0, max(cluster_lease, cluster_heartbeat * 3.0))
 
         return cls(
             token=os.getenv("DISCORD_TOKEN", "").strip(),
@@ -263,4 +293,10 @@ class Config:
                 "BOT_SERVER_SYNTH_TIMEOUT_SECONDS", 45.0, 5.0, 300.0
             ),
             bot_servers=parse_bot_servers(os.getenv("BOT_SERVERS")),
+            bot_cluster_can_lead=_parse_bool(os.getenv("BOT_CLUSTER_CAN_LEAD"), True),
+            bot_cluster_heartbeat_seconds=cluster_heartbeat,
+            bot_cluster_lease_seconds=cluster_lease,
+            bot_cluster_snapshot_interval_seconds=_server_float(
+                "BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS", 5.0, 2.0, 300.0
+            ),
         )

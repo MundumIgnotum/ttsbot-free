@@ -218,6 +218,7 @@ def create_worker_app(
     synth: Any | None = None,
     catalog: Catalog | None = None,
     name: str | None = None,
+    max_body_bytes: int = MAX_BODY_BYTES,
 ) -> web.Application:
     """Monta a aplicacao aiohttp do servidor de TTS (usada tambem nos testes)."""
     if synth is None:
@@ -228,7 +229,7 @@ def create_worker_app(
                 espeak_path=config.espeak_path,
             )
         synth = Synthesizer(config, catalog)
-    app = web.Application(client_max_size=MAX_BODY_BYTES)
+    app = web.Application(client_max_size=max_body_bytes)
     app[CONFIG_KEY] = config
     app[SYNTH_KEY] = synth
     app[NAME_KEY] = (name or worker_name(config))[:60]

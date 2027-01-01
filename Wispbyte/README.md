@@ -81,9 +81,13 @@ Variáveis mais importantes:
 | `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional (bot principal). Intervalo do ping `GET /health` nos workers (5 a 3600). |
 | `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional (bot principal). Timeout de cada ping (0,5 a 60). |
 | `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional (bot principal). Timeout de cada `POST /synth` (5 a 300). |
-| `BOT_SERVER_MODE` | vazio (`bot`) | **Só no worker:** `worker` faz esta instância gerar áudio via HTTP para o bot principal, sem conectar no Discord (não precisa de `DISCORD_TOKEN`). |
-| `BOT_SERVER_NAME` | vazio | Opcional (worker). Nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname). |
-| `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker). Sínteses simultâneas (1 a 16). |
+| `BOT_SERVER_MODE` | vazio (`bot`) | **Só no worker:** `worker` faz esta instância gerar áudio via HTTP para o bot principal, sem conectar no Discord (não precisa de `DISCORD_TOKEN`). **Cluster (sem chefe):** `cluster` faz todos os nós serem iguais e elegerem quem conecta o bot (veja [Modo cluster](#modo-cluster-sem-servidor-chefe)). |
+| `BOT_SERVER_NAME` | vazio | Opcional (worker/cluster). Nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname). No modo cluster é o nome **deste** nó e precisa existir em `BOT_SERVERS`. |
+| `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker/cluster). Sínteses simultâneas (1 a 16). |
+| `BOT_CLUSTER_CAN_LEAD` | `1` | Opcional (cluster). `1` permite que o nó hospede o bot (exige `DISCORD_TOKEN`); `0` faz o nó só votar, gerar TTS e guardar snapshots. |
+| `BOT_CLUSTER_HEARTBEAT_SECONDS` | `2` | Opcional (cluster). Intervalo do batimento cardíaco do líder (0,5 a 30 s). |
+| `BOT_CLUSTER_LEASE_SECONDS` | `6` | Opcional (cluster). Validade do líder sem batimento; se vencer, ele se desliga e outro é eleito (3 a 120 s, sempre pelo menos 3× o batimento). |
+| `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` | `5` | Opcional (cluster). Intervalo mínimo entre snapshots do SQLite enviados aos seguidores (2 a 300 s). |
 
 Como o site chega ao bot: o botão **Aplicar pelo site** (configurador em `docs/`) grava as preferências pessoais de voz no
 `auth-server/`; o bot consulta `GET /api/bot/preferences` a cada `AUTH_SYNC_INTERVAL_SECONDS` e aplica no SQLite local
@@ -139,6 +143,50 @@ Os endpoints do worker (`GET /health` e `POST /synth`) exigem o cabeçalho `X-Bo
 segredo certo recebe `401`. O worker não guarda preferências nem conecta em voz: só sintetiza o texto recebido e
 devolve `audio/mpeg` (ou `audio/wav` no modo `espeak`). Se o worker cair, o bot principal troca para outro online ou
 gera o áudio localmente — nenhuma configuração do Discord é perdida.
+
+---
+
+## Modo cluster (sem servidor chefe)
+
+Se você **não quer um servidor chefe fixo** (em que o bot só funciona enquanto o Wispbyte está no ar), todas as
+instâncias podem rodar como **nós iguais** no modo cluster (`BOT_SERVER_MODE=cluster`): elas elegem por maioria quem
+conecta o bot no Discord e, se quem estiver hospedando o bot cair, outra assume sozinha em poucos segundos. Veja a
+seção [Modo cluster](../README.md#5-modo-cluster-sem-servidor-chefe) do README principal.
+
+Use **3 nós** (ex.: Wispbyte + NexCloud + ACLClouds) para sobreviver à queda de 1 nó. Em **cada um deles**:
+
+1. Clone o repositório completo (`https://github.com/MundumIgnotum/ttsbot-free`, branch `main`).
+2. Use o mesmo ponto de entrada do Wispbyte (`PY_FILE=Wispbyte/bot.py`, `REQUIREMENTS_FILE=Wispbyte/requirements.txt`)
+   ou o `bot.py`/`requirements.txt` da raiz (ACLClouds).
+3. Cadastre as variáveis (trocando só o `BOT_SERVER_NAME` de cada nó):
+
+```env
+BOT_SERVER_MODE=cluster
+BOT_SERVER_NAME=wisp          # no outro nó use acl, no terceiro nex (o nome tem que existir em BOT_SERVERS)
+BOT_SERVERS=wisp=https://<url-publica-do-wispbyte>,acl=https://<url-publica-do-aclclouds>,nex=http://n6.nexcloud.in:2009
+BOT_SERVER_SECRET=<mesmo segredo de 16+ caracteres nos 3 nós>
+DISCORD_TOKEN=<o mesmo token do bot>
+# Opcionais:
+# BOT_CLUSTER_CAN_LEAD=1                    # 0 = este nó só vota, gera TTS e guarda snapshots (não precisa de DISCORD_TOKEN)
+# BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30 (padrão 2)
+# BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120 (padrão 6; sempre >= 3x o batimento)
+# BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300 (padrão 5)
+```
+
+- **`BOT_SERVERS`** precisa ter **todos os nós, inclusive o próprio** (o `BOT_SERVER_NAME` de cada nó é o nome dele
+  nessa lista). Cada URL precisa ser alcançável pelos outros dois nós; use `https://` ou `http://` explícito.
+- **`DISCORD_TOKEN` em todo nó que pode hospedar o bot:** como qualquer um pode assumir, cada nó líder em potencial
+  precisa do `.env` completo do bot (token, `AUTH_SERVER_URL`, `BOT_SYNC_SECRET`, etc.). Em nós com pouca RAM
+  (ex.: plano grátis do ACLClouds), use `BOT_CLUSTER_CAN_LEAD=0` — ele continua votando e gerando TTS, mas não
+  carrega o `discord.py`. Mantenha pelo menos 2 nós com token (idealmente os 3).
+- **O que é replicado:** o líder envia snapshots do SQLite (`Wispbyte/data/ttsbot.db` ou `DATA_DIR/ttsbot.db`) aos
+  seguidores a cada `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` quando o banco muda; quem assumir restaura o snapshot
+  antes de conectar o bot. Alterações dos últimos segundos antes de uma queda brusca podem se perder.
+- **Como conferir:** no console cada nó mostra `Legere Bot cluster node '<nome>' listening on ...`; o líder mostra
+  `Cluster node '<nome>' was elected the bot host (term N)` e os seguidores recebem snapshots. Com o segredo,
+  `GET https://<url-do-no>/peer/status` (cabeçalho `X-Bot-Server-Secret`) mostra `role`, `leader`, `term`,
+  `quorum`, `bot_running` e `snapshot`. No Discord, `/setserverviaping` no líder lista os outros nós.
+- **Sem `DISCORD_TOKEN` em nenhum nó com `BOT_CLUSTER_CAN_LEAD=1`** o nó nem inicia (erro explicando o que falta).
 
 ---
 
@@ -201,6 +249,9 @@ Como interpretar:
 | `espeak` indisponível | Esperado no Wispbyte. | Use `edge` ou `gtts` nas configurações de voz. |
 | Worker para com `BOT_SERVER_SECRET is missing or shorter than 16 characters` | `BOT_SERVER_MODE=worker` sem segredo válido. | Cadastre `BOT_SERVER_SECRET` com 16+ caracteres (o mesmo do bot principal) e reinicie. |
 | `/setserverviaping` mostra `Unauthorized` em um servidor | O `BOT_SERVER_SECRET` do bot principal é diferente do worker. | Use exatamente o mesmo valor nos dois e reinicie ambos. |
+| Cluster para com `BOT_SERVER_NAME '...' is not in BOT_SERVERS` | O nome deste nó não está na lista `BOT_SERVERS` (ou está com outro nome). | Use em `BOT_SERVER_NAME` exatamente um dos nomes de `BOT_SERVERS`; a lista precisa incluir todos os nós, inclusive este. |
+| Cluster para com `DISCORD_TOKEN is required on every cluster node...` | O nó pode hospedar o bot (`BOT_CLUSTER_CAN_LEAD=1`, padrão) mas está sem `DISCORD_TOKEN`. | Cadastre o `DISCORD_TOKEN` (o mesmo bot nos 3 nós) ou use `BOT_CLUSTER_CAN_LEAD=0` em nós que só votam/geram TTS. |
+| Bot não volta sozinho depois que um nó cai no modo cluster | Menos de 3 nós (com 2, os dois precisam estar no ar) ou os nós não se enxergam (URL errada/porta fechada). | Use 3 nós e teste `GET https://<url-do-no>/peer/status` com o cabeçalho `X-Bot-Server-Secret`; todos precisam se alcançar. |
 | Servidor parado por CPU | Média de CPU acima do limite do plano grátis. | Reduza o uso simultâneo de voz, use mensagens mais curtas ou migre para plano pago/VPS. |
 
 ## Testar localmente

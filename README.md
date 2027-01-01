@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Vários servidores do bot (pool de TTS):** um único bot conectado ao Discord pode gerar o áudio em **várias instâncias deste mesmo bot** rodando em modo servidor (`BOT_SERVER_MODE=worker`). O bot testa o ping de cada uma, usa a de **menor ping** no modo automático, **troca sozinho** se a atual cair/falhar e ainda **cai para a síntese local** se todas falharem. O comando `/setserverviaping` mostra cada servidor com o ping e permite fixar um manualmente ou voltar ao automático.
+- **Vários servidores do bot (pool de TTS):** um único bot conectado ao Discord pode gerar o áudio em **várias instâncias deste mesmo bot** rodando em modo servidor (`BOT_SERVER_MODE=worker`). O bot testa o ping de cada uma, usa a de **menor ping** no modo automático, **troca sozinho** se a atual cair/falhar e ainda **cai para a síntese local** se todas falharem. O comando `/setserverviaping` mostra cada servidor com o ping e permite fixar um manualmente ou voltar ao automático. No **modo cluster** (`BOT_SERVER_MODE=cluster`) **não existe servidor chefe**: todas as instâncias são iguais, elegem sozinhas qual conecta o bot no Discord e outra assume automaticamente se ela cair.
 - **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor, envia-os automaticamente ao painel admin e, com `GITHUB_TOKEN`, criptografa tudo e faz **commit do blob atualizado de volta no GitHub**.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
@@ -114,13 +114,17 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `AUTH_SERVER_URL` | vazio | Opcional — URL pública do servidor de login (`auth-server/`, ex.: `https://legere-auth.wispbyte.app`). Com ela e `BOT_SYNC_SECRET`, o bot busca as preferências aplicadas pelo site. |
 | `BOT_SYNC_SECRET` | vazio | Opcional — segredo compartilhado com o `auth-server/` (16 a 512 caracteres, o mesmo valor dos dois lados). Sem ele (ou com menos de 16 caracteres) a sincronização de preferências fica desligada. |
 | `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional — intervalo entre consultas ao servidor de login (5 a 3600 s). |
-| `BOT_SERVERS` | vazio | Opcional — lista de servidores extras de TTS no formato `nome=https://url`, separados por `,`, `;` ou quebra de linha (até 24; sem nome o bot usa o host). Veja [Vários servidores do bot](#vários-servidores-do-bot-pool-de-tts). |
-| `BOT_SERVER_SECRET` | vazio | Opcional — segredo compartilhado entre o bot principal e os workers (mínimo 16 caracteres, o mesmo valor em todos). Sem ele os servidores extras ficam desligados e o bot usa só a síntese local. |
+| `BOT_SERVERS` | vazio | Opcional — lista de servidores extras de TTS no formato `nome=https://url`, separados por `,`, `;` ou quebra de linha (até 24; sem nome o bot usa o host). No modo `cluster`, liste **todos** os nós, inclusive o próprio. Veja [Vários servidores do bot](#vários-servidores-do-bot-pool-de-tts). |
+| `BOT_SERVER_SECRET` | vazio | Opcional — segredo compartilhado entre o bot principal e os workers (ou entre todos os nós do cluster; mínimo 16 caracteres, o mesmo valor em todos). Sem ele os servidores extras ficam desligados (e o modo cluster não inicia) e o bot usa só a síntese local. |
 | `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional — intervalo entre os pings `GET /health` nos servidores (5 a 3600 s). |
 | `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional — tempo máximo de espera de cada ping (0,5 a 60 s). |
 | `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional — tempo máximo de espera de cada `POST /synth` (5 a 300 s). |
-| `BOT_SERVER_MODE` | `bot` | Opcional — `bot` (instância normal, conecta no Discord) ou `worker` (servidor de TTS via HTTP, **não** conecta no Discord e não precisa de `DISCORD_TOKEN`). |
-| `BOT_SERVER_NAME` | vazio | Opcional (worker) — nome exibido em `GET /health` e no `/setserverviaping` (padrão: hostname). |
+| `BOT_SERVER_MODE` | `bot` | Opcional — `bot` (instância normal, conecta no Discord), `worker` (servidor de TTS via HTTP, **não** conecta no Discord e não precisa de `DISCORD_TOKEN`) ou `cluster` (todos os nós iguais, sem servidor chefe: um é eleito para conectar o bot; veja [Modo cluster](#5-modo-cluster-sem-servidor-chefe)). |
+| `BOT_SERVER_NAME` | vazio | Opcional (worker/cluster) — nome exibido em `GET /health` e no `/setserverviaping` (padrão: hostname). No modo `cluster` é o nome **deste** nó e precisa existir em `BOT_SERVERS`. |
+| `BOT_CLUSTER_CAN_LEAD` | `1` | Opcional (cluster) — `1` permite que o nó hospede o bot (exige `DISCORD_TOKEN`); `0` faz o nó só votar, gerar TTS e guardar snapshots. |
+| `BOT_CLUSTER_HEARTBEAT_SECONDS` | `2` | Opcional (cluster) — intervalo do batimento cardíaco do líder (0,5 a 30 s). |
+| `BOT_CLUSTER_LEASE_SECONDS` | `6` | Opcional (cluster) — validade do líder sem batimento; se vencer, ele se desliga e outro nó é eleito (3 a 120 s, sempre pelo menos 3× o batimento). |
+| `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` | `5` | Opcional (cluster) — intervalo mínimo entre snapshots do SQLite enviados aos seguidores (2 a 300 s). |
 | `BOT_SERVER_HOST` | `0.0.0.0` | Opcional (worker) — endereço HTTP de escuta. |
 | `BOT_SERVER_PORT` | `8080` | Opcional (worker) — porta HTTP. Se vazio, usa `SERVER_PORT`, depois `PORT` e por fim `8080`. |
 | `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker) — sínteses simultâneas por worker (1 a 16). |
@@ -628,6 +632,9 @@ O Legere Bot pode ser servido por **várias instâncias dele mesmo**: um único 
 áudio TTS via HTTP. Se uma instância cair ou falhar, o bot principal troca para outra na hora; no modo
 automático escolhe sempre a de **menor ping**; e se nenhuma responder, gera o áudio localmente como antes.
 
+> Se você **não quer um bot principal fixo** (qualquer servidor pode hospedar o bot e assumir se o atual cair),
+> use o [modo cluster](#5-modo-cluster-sem-servidor-chefe) da seção 5.
+
 ```text
 Discord  <-->  Bot principal (DISCORD_TOKEN, BOT_SERVERS=...)  --HTTP-->  Worker 1 (BOT_SERVER_MODE=worker)
                          |  (cache local + fallback)            --HTTP-->  Worker 2 (BOT_SERVER_MODE=worker)
@@ -710,6 +717,65 @@ Administrador** (igual ao `/setup`):
 > `BOT_SERVER_SECRET` (sem `DISCORD_TOKEN`); a porta HTTP sai de `SERVER_PORT`. Detalhes em
 > [`Wispbyte/README.md`](Wispbyte/README.md).
 
+### 5. Modo cluster (sem servidor chefe)
+
+No modo `worker` (seções 1–4) existe um **bot principal fixo**: se o servidor onde ele roda cair, o bot fica fora do
+ar até ele voltar. No **modo cluster** (`BOT_SERVER_MODE=cluster`) não existe servidor chefe: **todas as instâncias
+são iguais**, rodam o mesmo código e uma delas é escolhida por votação para conectar o bot no Discord. Se quem
+estiver rodando o bot cair, **outra assume sozinha** em poucos segundos.
+
+```text
+Nó 1 (cluster)  <--HTTP /peer/*-->  Nó 2 (cluster)  <--HTTP /peer/*-->  Nó 3 (cluster)
+      |                                    |                                    |
+      +-- todos expõem GET /health e POST /synth (TTS) -----------------------+
+      +-- votação por maioria: 1 vira líder (conecta no Discord) e usa os outros como workers de TTS
+      +-- o líder replica o SQLite (snapshots) nos seguidores; se ele cair, outro assume e restaura o banco
+```
+
+Em **cada nó** (repositório completo, o mesmo `BOT_SERVER_SECRET` e a lista completa em `BOT_SERVERS`, **incluindo
+o próprio nó**):
+
+```env
+BOT_SERVER_MODE=cluster
+BOT_SERVER_NAME=wisp            # nome DESTE nó; mude para o nome dele em cada nó (wisp / acl / nex)
+BOT_SERVERS=wisp=https://legere-1.wispbyte.app,acl=https://acl-exemplo.aclclouds.online,nex=http://n6.nexcloud.in:2009
+BOT_SERVER_SECRET=um-segredo-forte-com-16-ou-mais-caracteres   # o MESMO nos três nós
+DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_CLUSTER_CAN_LEAD)
+# Opcionais (padrões entre parênteses):
+# BOT_CLUSTER_CAN_LEAD=1                    # 1 = pode hospedar o bot; 0 = só vota, gera TTS e guarda snapshots (não precisa de DISCORD_TOKEN)
+# BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30: intervalo do batimento cardíaco do líder
+# BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120: validade do líder sem batimento (fica sempre >= 3x o batimento)
+# BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300: intervalo dos snapshots do SQLite
+```
+
+- **`BOT_SERVER_NAME`** precisa ser exatamente um dos nomes de `BOT_SERVERS` (sem diferenciar maiúsculas/minúsculas).
+- **`BOT_SERVERS`** lista **todos** os nós do cluster, inclusive o próprio; cada URL precisa ser alcançável pelos
+  outros nós (HTTPS recomendado; use `http://` explícito quando for HTTP puro, como no NexCloud).
+- **Quórum:** o líder precisa da maioria dos nós (`N // 2 + 1`): com **3 nós**, 2 confirmam o líder e o bot continua
+  no ar se **1** nó cair. Com 2 nós, os dois precisam estar no ar (se um cair, o outro fica em minoria e o bot fica
+  offline até o segundo voltar) — por isso use **pelo menos 3 nós** para sobreviver a uma queda.
+- **Quem pode hospedar o bot:** em cada nó que pode virar líder é preciso ter `DISCORD_TOKEN` e o restante do `.env`
+  (as mesmas configurações do bot: `AUTH_SERVER_URL`, `BOT_SYNC_SECRET`, etc.), porque qualquer um deles pode
+  assumir. Em nós mais fracos (pouca RAM), use `BOT_CLUSTER_CAN_LEAD=0` e dispense `DISCORD_TOKEN`: esse nó só vota,
+  gera TTS e guarda snapshots. Mantenha pelo menos **2 nós** com `DISCORD_TOKEN` (idealmente todos os 3).
+- **Eleição e failover:** os nós trocam batimentos (`POST /peer/lease`) e votos (`POST /peer/vote`) protegidos por
+  `X-Bot-Server-Secret`; só o líder confirmado no quórum conecta o bot no Discord (os seguidores **não** carregam
+  `discord.py`, então ficam leves). Sem votos suficientes o líder **se desliga sozinho** (não existe "bot duplicado"
+  durante a troca) e os seguidores elegem outro em cerca de `BOT_CLUSTER_LEASE_SECONDS` + alguns décimos de segundo
+  (padrão ~6–8 s).
+- **Banco replicado:** o líder envia snapshots consistentes do SQLite (`DATA_DIR/ttsbot.db`) aos seguidores quando o
+  banco muda e ao assumir um novo mandato; quem ganhar a eleição restaura o snapshot mais novo **antes** de conectar
+  o bot. Alterações feitas nos últimos segundos antes de uma queda brusca (entre dois snapshots) podem se perder;
+  reduza `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` se isso importar.
+- **TTS:** o nó que está hospedando o bot sintetiza localmente e usa os outros nós como workers (ping, menor ping e
+  failover das seções 3 e 4). O `/setserverviaping` no líder mostra os outros nós (o próprio nó não aparece).
+- **Endpoints internos** (todos exigem `X-Bot-Server-Secret`): além de `GET /health` e `POST /synth`, cada nó expõe
+  `GET /peer/status`, `POST /peer/lease`, `POST /peer/vote` e `POST /peer/snapshot`. Para conferir um nó:
+  `GET https://<url-do-no>/peer/status` com o cabeçalho `X-Bot-Server-Secret` → mostra `role`
+  (`follower`/`candidate`/`leader`), `term`, `leader`, `active_leader`, `quorum`, `snapshot` e `bot_running`.
+- O nó que caiu e voltou entra como seguidor e recebe o snapshot atual do líder automaticamente; não é preciso
+  reconfigurar nada.
+
 ---
 
 ## Modos de voz e ajustes de voz
@@ -761,7 +827,7 @@ $env:TTSBOT_ONLINE_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, pool de servidores do bot (worker HTTP `GET /health` + `POST /synth`, ping/failover/cooldown, seleção manual/automática e `/setserverviaping`) e a marca `Legere Bot` (`BOT_NAME` e rodapés).
+A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, pool de servidores do bot (worker HTTP `GET /health` + `POST /synth`, ping/failover/cooldown, seleção manual/automática e `/setserverviaping`), modo cluster (eleição por quórum, aluguel do líder, snapshots do SQLite, failover com 3 nós e retorno do nó antigo como seguidor) e a marca `Legere Bot` (`BOT_NAME` e rodapés).
 
 Servidor de login opcional (Node.js 18+; não usa rede nem credenciais reais):
 
@@ -834,6 +900,7 @@ D:\BOT
 │  ├─ player.py                # fila, prefetch na RAM e reprodução por servidor
 │  ├─ server_pool.py           # pool de servidores do bot: ping, menor ping, failover, escolha manual
 │  ├─ worker_server.py         # modo worker: servidor HTTP (GET /health, POST /synth)
+│  ├─ cluster.py               # modo cluster (sem servidor chefe): eleição, snapshots do SQLite e supervisor do bot
 │  ├─ prefs_sync.py            # busca preferências de voz aplicadas pelo site
 │  ├─ tts/
 │  │  ├─ engines.py            # síntese Edge/gTTS/eSpeak + cache
@@ -852,7 +919,7 @@ D:\BOT
 ├─ scripts/
 │  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs
 │  └─ build_admin_data.mjs     # gera admin-config.js + admin-data.enc.json (PBKDF2 + AES-256-GCM)
-├─ tests/                      # suíte pytest (inclui test_branding.py e test_bot_servers.py)
+├─ tests/                      # suíte pytest (inclui test_branding.py, test_bot_servers.py e test_cluster.py)
 └─ .github/workflows/tests.yml # CI (pytest; requer GitHub Actions habilitado)
 ```
 
