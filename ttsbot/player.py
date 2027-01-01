@@ -225,9 +225,17 @@ class GuildPlayer:
             cache_hit = bool(is_cached(synth_request)) if callable(is_cached) else False
         except Exception:
             cache_hit = False
+        # Com servidores extras configurados (BOT_SERVERS), o pool escolhe o de
+        # menor ping / faz failover e ainda cai para a sintese local se preciso.
+        synthesize = getattr(self.bot.synth, "synthesize")
+        servers = getattr(self.bot, "servers", None)
+        if servers is not None:
+            pool_synthesize = getattr(servers, "synthesize", None)
+            if callable(pool_synthesize):
+                synthesize = pool_synthesize
         synth_started = time.perf_counter()
         try:
-            path = await self.bot.synth.synthesize(synth_request)
+            path = await synthesize(synth_request)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

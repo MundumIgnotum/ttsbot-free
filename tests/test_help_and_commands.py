@@ -61,6 +61,7 @@ EXPECTED_TOP_LEVEL = {
     "invite",
     "set",
     "premium",
+    "setserverviaping",
 }
 
 CONTEXT_MENU_NAMES = {"Speak with their voice!", "Speak with your voice!"}
@@ -150,7 +151,7 @@ def sent_text(ctx) -> str:
 async def test_expected_extensions_and_cogs_loaded(bot):
     for extension in EXTENSIONS:
         assert extension in bot.extensions
-    for cog_name in ("Main", "Other", "Settings", "Premium", "Owner"):
+    for cog_name in ("Main", "Other", "Settings", "Premium", "Owner", "Servers"):
         assert bot.get_cog(cog_name) is not None, cog_name
 
 

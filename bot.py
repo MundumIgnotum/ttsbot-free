@@ -22,6 +22,12 @@ def main() -> int:
     )
     log = logging.getLogger("ttsbot")
 
+    if config.is_worker:
+        # Servidor do bot (pool de TTS): nao conecta no Discord, so gera audio.
+        from ttsbot.worker_server import run_worker
+
+        return run_worker(config)
+
     if not config.token:
         log.error(
             "DISCORD_TOKEN is missing. Copy .env.example to .env and fill in your bot token."

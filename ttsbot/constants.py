@@ -21,6 +21,12 @@ MAX_PREFIX_SPACES = 1
 # Hard safety limits of Discord itself (not configurable, Discord rejects these).
 MAX_DISCORD_MESSAGE_LENGTH = 2000
 
+# Protocolo HTTP entre o bot principal e os servidores do bot (workers de TTS).
+BOT_SERVER_SECRET_HEADER = "X-Bot-Server-Secret"
+BOT_SERVER_SERVICE = "legere-tts-server"
+BOT_SERVER_PROTOCOL = 1
+BOT_SERVER_USER_AGENT = "LegereBot-ServerPool/1"
+
 GTTS_DISABLED_ERROR = (
     "The `gTTS` voice mode is currently disabled due to maintenance so cannot be used."
 )

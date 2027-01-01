@@ -4,10 +4,92 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
+
+# Limite de servidores do bot configurados (o menu do Discord aceita 25 opcoes;
+# 24 servidores + a opcao "Automatico" = 25).
+MAX_BOT_SERVERS = 24
+BOT_SERVER_MODES = frozenset({"bot", "worker"})
+_BOT_SERVER_SPLIT_RE = re.compile(r"[,;\r\n]+")
+_WORKER_MODE_ALIASES = frozenset({"worker", "node", "server", "tts"})
+
+
+def normalize_bot_server_url(value: str | None) -> str | None:
+    """Normaliza a URL de um servidor do bot (aceita sem esquema, forca http/https)."""
+    raw = (value or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    try:
+        parts = urlsplit(raw)
+        port = parts.port  # valida a porta (ValueError se invalida)
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    host = parts.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = host if port is None or default_port else f"{host}:{port}"
+    path = parts.path.rstrip("/")
+    return urlunsplit((scheme, netloc, path, "", ""))
+
+
+def bot_server_name_from_url(url: str) -> str:
+    """Nome curto derivado do host (ex.: legere-2.wispbyte.app -> legere-2)."""
+    try:
+        host = (urlsplit(url).hostname or "server").strip()
+    except ValueError:
+        host = "server"
+    if not host:
+        return "server"
+    if host.replace(".", "").isdigit() or ":" in host:
+        return host
+    label = host.removeprefix("www.").split(".")[0]
+    return label or host
+
+
+def parse_bot_servers(value: str | None) -> tuple[tuple[str, str], ...]:
+    """Le BOT_SERVERS: entradas ``nome=https://url`` ou ``https://url`` separadas por , ; ou quebra de linha."""
+    if not value:
+        return ()
+    entries: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
+    used_names: set[str] = set()
+    for chunk in _BOT_SERVER_SPLIT_RE.split(value):
+        item = chunk.strip()
+        if not item:
+            continue
+        name_raw = ""
+        url_raw = item
+        if "=" in item:
+            name_raw, url_raw = item.split("=", 1)
+        url = normalize_bot_server_url(url_raw)
+        if url is None or url in seen_urls:
+            continue
+        base_name = " ".join(name_raw.split())[:60] or bot_server_name_from_url(url)
+        name = base_name[:60]
+        suffix = 2
+        while name.lower() in used_names:
+            tail = f" ({suffix})"
+            name = f"{base_name[: 60 - len(tail)]}{tail}"
+            suffix += 1
+        used_names.add(name.lower())
+        seen_urls.add(url)
+        entries.append((name, url))
+        if len(entries) >= MAX_BOT_SERVERS:
+            break
+    return tuple(entries)
 
 
 def _parse_optional_int(value: str | None) -> int | None:
@@ -65,6 +147,27 @@ class Config:
     auth_server_url: str | None = None
     bot_sync_secret: str | None = None
     auth_sync_interval_seconds: float = 20.0
+    # Pool de servidores do bot (varias instancias deste bot gerando o audio TTS).
+    # "bot" = instancia normal (conecta no Discord e escolhe um servidor);
+    # "worker" = instancia que so expoe GET /health e POST /synth via HTTP.
+    bot_server_mode: str = "bot"
+    bot_server_name: str = ""
+    bot_server_host: str = "0.0.0.0"
+    bot_server_port: int = 8080
+    bot_server_secret: str | None = None
+    bot_server_concurrency: int = 2
+    bot_server_ping_interval_seconds: float = 15.0
+    bot_server_ping_timeout_seconds: float = 3.0
+    bot_server_synth_timeout_seconds: float = 45.0
+    bot_servers: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def is_worker(self) -> bool:
+        return self.bot_server_mode == "worker"
+
+    @property
+    def bot_server_pool_enabled(self) -> bool:
+        return bool(self.bot_servers) and bool(self.bot_server_secret)
 
     @property
     def cache_dir(self) -> Path:
@@ -106,6 +209,26 @@ class Config:
             sync_interval = 20.0
         sync_interval = min(3600.0, max(5.0, sync_interval))
 
+        server_mode_raw = os.getenv("BOT_SERVER_MODE", "").strip().lower()
+        server_mode = "worker" if server_mode_raw in _WORKER_MODE_ALIASES else "bot"
+        server_secret_raw = os.getenv("BOT_SERVER_SECRET", "").strip()
+        server_secret = server_secret_raw if len(server_secret_raw) >= 16 else None
+
+        def _server_float(name: str, default: float, low: float, high: float) -> float:
+            parsed = _parse_float(os.getenv(name), default)
+            if not math.isfinite(parsed):
+                parsed = default
+            return min(high, max(low, parsed))
+
+        server_port = None
+        for port_var in ("BOT_SERVER_PORT", "SERVER_PORT", "PORT"):
+            candidate = _parse_optional_int(os.getenv(port_var))
+            if candidate is not None and 1 <= candidate <= 65535:
+                server_port = candidate
+                break
+        if server_port is None:
+            server_port = 8080
+
         return cls(
             token=os.getenv("DISCORD_TOKEN", "").strip(),
             bot_name=os.getenv("BOT_NAME", "").strip() or "Legere Bot",
@@ -122,4 +245,22 @@ class Config:
             auth_server_url=auth_server_url,
             bot_sync_secret=bot_sync_secret,
             auth_sync_interval_seconds=sync_interval,
+            bot_server_mode=server_mode,
+            bot_server_name=os.getenv("BOT_SERVER_NAME", "").strip(),
+            bot_server_host=os.getenv("BOT_SERVER_HOST", "").strip() or "0.0.0.0",
+            bot_server_port=server_port,
+            bot_server_secret=server_secret,
+            bot_server_concurrency=max(
+                1, min(16, _parse_int(os.getenv("BOT_SERVER_CONCURRENCY"), 2))
+            ),
+            bot_server_ping_interval_seconds=_server_float(
+                "BOT_SERVER_PING_INTERVAL_SECONDS", 15.0, 5.0, 3600.0
+            ),
+            bot_server_ping_timeout_seconds=_server_float(
+                "BOT_SERVER_PING_TIMEOUT_SECONDS", 3.0, 0.5, 60.0
+            ),
+            bot_server_synth_timeout_seconds=_server_float(
+                "BOT_SERVER_SYNTH_TIMEOUT_SECONDS", 45.0, 5.0, 300.0
+            ),
+            bot_servers=parse_bot_servers(os.getenv("BOT_SERVERS")),
         )

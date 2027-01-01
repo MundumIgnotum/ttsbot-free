@@ -65,6 +65,7 @@ const BOT_COMMANDS = [
   ["/ping", "Mostra a latência atual do bot com o Discord."],
   ["/invite", "Envia o link para adicionar o Legere Bot e entrar no servidor de suporte."],
   ["/translation_languages", "Lista os idiomas disponíveis para tradução automática."],
+  ["/setserverviaping", "Mostra os servidores do bot com o ping de cada um e deixa escolher um (ou o automático, de menor ping). Pede permissão de administrador."],
 ];
 
 // Campos "de servidor" do configurador (não dependem do modo pessoal de voz).

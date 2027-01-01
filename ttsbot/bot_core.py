@@ -18,6 +18,7 @@ from .constants import BAN_MESSAGE, RED
 from .database import Database
 from .player import PlayerManager
 from .prefs_sync import PreferencesSync
+from .server_pool import ServerPool
 from .tts.engines import Synthesizer
 
 log = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ EXTENSIONS: tuple[str, ...] = (
     "ttsbot.cogs.settings",
     "ttsbot.cogs.premium",
     "ttsbot.cogs.owner",
+    "ttsbot.cogs.servers",
 )
 
 UNKNOWN_ERROR_MESSAGE = (
@@ -68,6 +70,7 @@ class TTSBot(commands.Bot):
             espeak_path=config.espeak_path,
         )
         self.synth = Synthesizer(config, self.catalog)
+        self.servers = ServerPool(self)
         self.players = PlayerManager(self)
         self.session: aiohttp.ClientSession | None = None
         self.start_time = time.time()
@@ -216,6 +219,7 @@ class TTSBot(commands.Bot):
             await self.load_extension(extension)
             log.info("Loaded extension %s", extension)
 
+        await self.servers.start()
         await self.sync_commands()
         await self.prefs_sync.start()
 
@@ -257,6 +261,10 @@ class TTSBot(commands.Bot):
         )
 
     async def close(self) -> None:
+        try:
+            await self.servers.stop()
+        except Exception:
+            log.exception("Error stopping bot server pool")
         try:
             await self.prefs_sync.stop()
         except Exception:

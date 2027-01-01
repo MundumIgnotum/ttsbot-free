@@ -198,6 +198,28 @@ class Synthesizer:
         await self._prune_cache()
         return final_path
 
+    async def store_cached(self, request: SynthRequest, data: bytes) -> Path:
+        """Store audio produced by another bot server in the local cache."""
+        if not data:
+            raise TTSEngineError("empty audio")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        extension = self.extension_for(request.mode)
+        final_path = self.cache_path_for(request)
+        token = f"{os.getpid()}-{time.monotonic_ns()}"
+        tmp_path = self.tmp_dir / f"remote-{token}.{extension}"
+        try:
+            await asyncio.to_thread(tmp_path.write_bytes, data)
+            os.replace(tmp_path, final_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+        await self._prune_cache()
+        return final_path
+
     # ------------------------------------------------------------------- edge
     async def _edge_stream(
         self, text: str, voice: str, rate: str, volume: str, pitch: str, out_path: Path

@@ -91,8 +91,14 @@ async def _tts_impl(ctx: commands.Context[Any], author: Any, text: str) -> None:
 
     await ctx.defer()
 
+    servers = getattr(bot, "servers", None)
+    synthesizer = (
+        servers
+        if servers is not None and callable(getattr(servers, "synthesize", None))
+        else bot.synth
+    )
     try:
-        path = await bot.synth.synthesize(
+        path = await synthesizer.synthesize(
             SynthRequest(
                 text=text,
                 mode=profile.mode,

@@ -8,6 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
+- **Vários servidores do bot (pool de TTS):** um único bot conectado ao Discord pode gerar o áudio em **várias instâncias deste mesmo bot** rodando em modo servidor (`BOT_SERVER_MODE=worker`). O bot testa o ping de cada uma, usa a de **menor ping** no modo automático, **troca sozinho** se a atual cair/falhar e ainda **cai para a síntese local** se todas falharem. O comando `/setserverviaping` mostra cada servidor com o ping e permite fixar um manualmente ou voltar ao automático.
 - **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor, envia-os automaticamente ao painel admin e, com `GITHUB_TOKEN`, criptografa tudo e faz **commit do blob atualizado de volta no GitHub**.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
@@ -27,11 +28,12 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 6. [Site de OAuth2, permissões e área administrativa (GitHub Pages)](#site-de-oauth2-permissões-e-área-administrativa-github-pages)
 7. [Comandos](#comandos)
 8. [Configurações por servidor (`/set`) e limites](#configurações-por-servidor-set-e-limites)
-9. [Modos de voz e ajustes de voz](#modos-de-voz-e-ajustes-de-voz)
-10. [Docker](#docker)
-11. [Testes](#testes)
-12. [Publicando no GitHub](#publicando-no-github)
-13. [Estrutura do projeto](#estrutura-do-projeto)
+9. [Vários servidores do bot (pool de TTS)](#vários-servidores-do-bot-pool-de-tts)
+10. [Modos de voz e ajustes de voz](#modos-de-voz-e-ajustes-de-voz)
+11. [Docker](#docker)
+12. [Testes](#testes)
+13. [Publicando no GitHub](#publicando-no-github)
+14. [Estrutura do projeto](#estrutura-do-projeto)
 
 ---
 
@@ -112,6 +114,16 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `AUTH_SERVER_URL` | vazio | Opcional — URL pública do servidor de login (`auth-server/`, ex.: `https://legere-auth.wispbyte.app`). Com ela e `BOT_SYNC_SECRET`, o bot busca as preferências aplicadas pelo site. |
 | `BOT_SYNC_SECRET` | vazio | Opcional — segredo compartilhado com o `auth-server/` (16 a 512 caracteres, o mesmo valor dos dois lados). Sem ele (ou com menos de 16 caracteres) a sincronização de preferências fica desligada. |
 | `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional — intervalo entre consultas ao servidor de login (5 a 3600 s). |
+| `BOT_SERVERS` | vazio | Opcional — lista de servidores extras de TTS no formato `nome=https://url`, separados por `,`, `;` ou quebra de linha (até 24; sem nome o bot usa o host). Veja [Vários servidores do bot](#vários-servidores-do-bot-pool-de-tts). |
+| `BOT_SERVER_SECRET` | vazio | Opcional — segredo compartilhado entre o bot principal e os workers (mínimo 16 caracteres, o mesmo valor em todos). Sem ele os servidores extras ficam desligados e o bot usa só a síntese local. |
+| `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional — intervalo entre os pings `GET /health` nos servidores (5 a 3600 s). |
+| `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional — tempo máximo de espera de cada ping (0,5 a 60 s). |
+| `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional — tempo máximo de espera de cada `POST /synth` (5 a 300 s). |
+| `BOT_SERVER_MODE` | `bot` | Opcional — `bot` (instância normal, conecta no Discord) ou `worker` (servidor de TTS via HTTP, **não** conecta no Discord e não precisa de `DISCORD_TOKEN`). |
+| `BOT_SERVER_NAME` | vazio | Opcional (worker) — nome exibido em `GET /health` e no `/setserverviaping` (padrão: hostname). |
+| `BOT_SERVER_HOST` | `0.0.0.0` | Opcional (worker) — endereço HTTP de escuta. |
+| `BOT_SERVER_PORT` | `8080` | Opcional (worker) — porta HTTP. Se vazio, usa `SERVER_PORT`, depois `PORT` e por fim `8080`. |
+| `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker) — sínteses simultâneas por worker (1 a 16). |
 | `DISCORD_CLIENT_ID` | vazio | Opcional — Client ID do aplicativo (usado só como referência; o site em `docs/` já tem o ID público embutido). |
 | `DISCORD_CLIENT_SECRET` | vazio | Opcional — **secreto**, apenas para uso no servidor. **Nunca** coloque no site/frontend (o site usa PKCE e não precisa dele). |
 | `DISCORD_PUBLIC_KEY` | vazio | Opcional — chave pública do aplicativo (interações HTTP). **Nunca** coloque no frontend. |
@@ -256,9 +268,9 @@ Na aba **Bot e voz**, nesta ordem:
   (ex.: `/setup #geral`, com permissão de Administrador; sem canal o bot abre um seletor) para definir o canal de mensagens
   lido pelo bot, `/join` em um canal de voz, mensagem no canal configurado ou `/tts sua mensagem` para testar o áudio, e
   ajustes pelo site ou `/settings`; também cita `/leave` e `/help`.
-- **Comandos do Legere Bot:** lista de 12 comandos (dentro do bloco recolhível “Ver a lista de comandos”) com descrição e botão
+- **Comandos do Legere Bot:** lista de 13 comandos (dentro do bloco recolhível “Ver a lista de comandos”) com descrição e botão
   **Copiar** em cada um: `/join`, `/leave`, `/setup`, `/settings`, `/voices`, `/tts`, `/set`, `/clear`, `/help`, `/ping`,
-  `/invite` e `/translation_languages`.
+  `/invite`, `/translation_languages` e `/setserverviaping` (administrador; mostra o ping dos servidores do bot e deixa escolher um).
 
 Na aba **Avançados** ficam as opções que o utilizador comum não precisa usar:
 
@@ -529,6 +541,7 @@ Todos os comandos funcionam como **slash** (`/join`) e como **prefixo** (`-join`
 | `/channel` | Mostra o canal configurado. |
 | `/ping` (`-ping`, `-lag`) | Latência atual. |
 | `/invite` | Link para convidar o bot / servidor de suporte. |
+| `/setserverviaping` (`-setserverviaping`) | **Administrador.** Mostra cada servidor do bot com o status/ping e abre um menu para escolher um servidor fixo ou voltar ao **Automático** (menor ping, com failover). Veja [Vários servidores do bot](#vários-servidores-do-bot-pool-de-tts). |
 | `/premium` (`-premium`, `-purchase`, `-donate`) | Explica que tudo é grátis (subcomandos `info`, `list`, `activate`, `deactivate` mantidos por compatibilidade). |
 
 ### Menus de contexto (clique com o botão direito em uma mensagem → Apps)
@@ -608,6 +621,97 @@ consciência, pois mensagens muito longas ficam em cache/uso de rede.
 
 ---
 
+## Vários servidores do bot (pool de TTS)
+
+O Legere Bot pode ser servido por **várias instâncias dele mesmo**: um único bot conectado ao Discord (o
+**bot principal**) e N instâncias extras rodando o mesmo código em **modo servidor/worker**, que só geram o
+áudio TTS via HTTP. Se uma instância cair ou falhar, o bot principal troca para outra na hora; no modo
+automático escolhe sempre a de **menor ping**; e se nenhuma responder, gera o áudio localmente como antes.
+
+```text
+Discord  <-->  Bot principal (DISCORD_TOKEN, BOT_SERVERS=...)  --HTTP-->  Worker 1 (BOT_SERVER_MODE=worker)
+                         |  (cache local + fallback)            --HTTP-->  Worker 2 (BOT_SERVER_MODE=worker)
+                         +--> síntese local (se todos falharem)  --HTTP-->  ...
+```
+
+### 1. Rodar uma instância como servidor (worker)
+
+Na instância extra (outro servidor/host com o repositório clonado), configure:
+
+```env
+BOT_SERVER_MODE=worker
+BOT_SERVER_SECRET=um-segredo-forte-com-16-ou-mais-caracteres
+BOT_SERVER_NAME=worker-2
+BOT_SERVER_PORT=8080            # opcional; no Wispbyte/Pterodactyl usa SERVER_PORT automaticamente
+BOT_SERVER_CONCURRENCY=2        # sínteses simultâneas (1 a 16)
+```
+
+- **Não precisa de `DISCORD_TOKEN`** (o worker não conecta no Discord; o `bot.py` desvia para o servidor HTTP).
+- Sem `BOT_SERVER_SECRET` (ou com menos de 16 caracteres) o worker se recusa a iniciar e sai com erro no log.
+- `BOT_SERVER_NAME` é o nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname).
+- Endpoints expostos (os dois exigem o cabeçalho `X-Bot-Server-Secret` igual a `BOT_SERVER_SECRET`; sem ele ou
+  com valor errado respondem `401`):
+  - `GET /health` → `{"ok": true, "service": "legere-tts-server", "protocol": 1, "name": "...", "uptime_seconds": ...}`
+  - `POST /synth` com JSON `{"text": "...", "mode": "edge|gtts|espeak", "voice": "...", "rate": 1.0, "pitch": 0, "volume": 0}`
+    → devolve os bytes do áudio (`audio/mpeg` ou `audio/wav`, cabeçalhos `X-Cache-Hit` e `X-File-Ext`). O worker usa o
+    cache de áudio local dele; textos inválidos dão `400` e falha do motor TTS dá `502`.
+- Use **HTTPS** (ex.: o domínio público do Wispbyte/reverse proxy) e não exponha o worker sem o segredo.
+
+### 2. Apontar o bot principal para os workers
+
+No **bot principal** (o que tem `DISCORD_TOKEN`), configure:
+
+```env
+BOT_SERVERS=worker-2=https://legere-2.wispbyte.app,worker-3=https://legere-3.wispbyte.app
+BOT_SERVER_SECRET=um-segredo-forte-com-16-ou-mais-caracteres   # o MESMO dos workers
+BOT_SERVER_PING_INTERVAL_SECONDS=15   # 5 a 3600 (padrão 15)
+BOT_SERVER_PING_TIMEOUT_SECONDS=3     # 0,5 a 60 (padrão 3)
+BOT_SERVER_SYNTH_TIMEOUT_SECONDS=45   # 5 a 300 (padrão 45)
+```
+
+- `BOT_SERVERS` aceita `nome=https://url` ou só `https://url`, separados por vírgula, ponto e vírgula ou quebra de
+  linha (até 24 servidores; sem `https://` o bot completa com `https://`; URLs repetidas/inválidas são ignoradas;
+  nomes repetidos ganham ` (2)`). Sem nome, o bot deriva do host (ex.: `legere-2`).
+- Se `BOT_SERVERS` estiver preenchido mas `BOT_SERVER_SECRET` faltar/for curto, o pool fica **desligado** (aviso no
+  log) e o bot usa somente a síntese local — o resto continua funcionando.
+
+### 3. Como a escolha e o failover funcionam
+
+- **Ping periódico:** a cada `BOT_SERVER_PING_INTERVAL_SECONDS` o bot chama `GET /health` em todos os servidores ao
+  mesmo tempo e mede o tempo de resposta (status `online`, `offline`, `unauthorized` ou `error`).
+- **Automático (padrão):** cada mensagem vai para o servidor **online de menor ping**.
+- **Manual (`/setserverviaping`):** cada mensagem vai para o servidor fixado, mesmo que outro tenha ping menor.
+- **Failover na hora:** se o servidor escolhido falhar em `POST /synth` (erro HTTP, timeout, conexão recusada ou
+  áudio vazio), o bot o coloca em descanso por 30 s e tenta o próximo servidor online **na mesma mensagem**. No modo
+  manual o servidor continua fixado; quando o ping/cooldown confirmar que ele voltou, o bot volta a usá-lo.
+- **Fallback local:** se nenhum servidor estiver online ou todos falharem, o bot gera o áudio localmente (mesmos
+  motores `edge`/`gtts`/`espeak`), com aviso no log no máximo a cada 60 s.
+- **Cache local primeiro:** o cache de áudio do bot principal (`DATA_DIR/cache`) é consultado antes de qualquer
+  servidor; o áudio recebido de um worker também é gravado nesse cache, então mensagens repetidas não saem do host.
+- A escolha (automático ou servidor fixado) fica salva no SQLite do bot (`meta.bot_servers_mode` e
+  `meta.bot_servers_pinned`) e é restaurada ao reiniciar; se a URL fixada deixar de existir, volta ao automático.
+
+### 4. `/setserverviaping` (escolher manualmente ou automático)
+
+Comando híbrido `/setserverviaping` (ou `-setserverviaping`), **somente em servidor e para quem tem permissão de
+Administrador** (igual ao `/setup`):
+
+1. O bot faz um ping novo em todos os servidores e mostra o embed **Bot Servers** com o modo atual, qual servidor
+   está em uso e um campo por servidor: status, ping em ms, URL, marca `pinned`, descanso após erro e último erro.
+2. Abre um menu com **Automatic (lowest ping)** e uma opção por servidor (ex.: `worker-2 — 42 ms`, `worker-3 — offline`).
+3. Ao escolher, o bot salva a preferência, atualiza o embed/menu e passa a usar o servidor escolhido. No slash a
+   mensagem é efêmera (só você vê); só quem rodou o comando pode usar o menu; após 5 minutos o menu é desativado.
+4. Servidores offline ou `unauthorized` continuam aparecendo no menu para você ver o status e também podem ser
+   fixados; enquanto estiverem offline, o bot faz failover automático para outro servidor online.
+
+> **Wispbyte:** o plano grátis permite **1 servidor por conta**. Para ter workers, use outras contas/servidores
+> (o servidor de login já usa a 2ª conta) ou outro host/VPS. Em cada worker do Wispbyte use o mesmo repositório com
+> `PY_FILE=Wispbyte/bot.py`, `REQUIREMENTS_FILE=Wispbyte/requirements.txt`, `BOT_SERVER_MODE=worker` e
+> `BOT_SERVER_SECRET` (sem `DISCORD_TOKEN`); a porta HTTP sai de `SERVER_PORT`. Detalhes em
+> [`Wispbyte/README.md`](Wispbyte/README.md).
+
+---
+
 ## Modos de voz e ajustes de voz
 
 | Modo | Nome | Como funciona | Voz padrão |
@@ -638,7 +742,9 @@ A imagem instala `ffmpeg` e `espeak-ng`, e o volume `ttsbot-data` persiste o SQL
 O Wispbyte não tem `ffmpeg` nem `apt` na imagem Python. A pasta [`Wispbyte/`](Wispbyte/README.md) traz o ponto de
 entrada e o `requirements.txt` específicos para lá — com `imageio-ffmpeg` (binário do FFmpeg embutido) e detecção
 automática em `Wispbyte/bot.py` — sem alterar o código normal do bot. No painel, use `PY_FILE=Wispbyte/bot.py`,
-`REQUIREMENTS_FILE=Wispbyte/requirements.txt` e clone o repositório inteiro. Guia completo:
+`REQUIREMENTS_FILE=Wispbyte/requirements.txt` e clone o repositório inteiro. A mesma pasta também serve para rodar
+um worker do pool de servidores (`BOT_SERVER_MODE=worker`, veja
+[Vários servidores do bot](#vários-servidores-do-bot-pool-de-tts)). Guia completo:
 [`Wispbyte/README.md`](Wispbyte/README.md).
 
 ---
@@ -655,7 +761,7 @@ $env:TTSBOT_ONLINE_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, além da marca `Legere Bot` (`BOT_NAME` e rodapés).
+A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, pool de servidores do bot (worker HTTP `GET /health` + `POST /synth`, ping/failover/cooldown, seleção manual/automática e `/setserverviaping`) e a marca `Legere Bot` (`BOT_NAME` e rodapés).
 
 Servidor de login opcional (Node.js 18+; não usa rede nem credenciais reais):
 
@@ -726,6 +832,9 @@ D:\BOT
 │  ├─ profiles.py              # modo/voz/velocidade efetivos
 │  ├─ pipeline.py              # decide se a mensagem vira TTS e enfileira
 │  ├─ player.py                # fila, prefetch na RAM e reprodução por servidor
+│  ├─ server_pool.py           # pool de servidores do bot: ping, menor ping, failover, escolha manual
+│  ├─ worker_server.py         # modo worker: servidor HTTP (GET /health, POST /synth)
+│  ├─ prefs_sync.py            # busca preferências de voz aplicadas pelo site
 │  ├─ tts/
 │  │  ├─ engines.py            # síntese Edge/gTTS/eSpeak + cache
 │  │  └─ translate.py          # tradução gratuita
@@ -734,6 +843,7 @@ D:\BOT
 │     ├─ main.py               # join, leave, clear
 │     ├─ other.py              # help, tts, voices, uptime, botstats, ping, menus
 │     ├─ settings.py           # settings, setup e grupo /set
+│     ├─ servers.py            # /setserverviaping (menu de servidores do bot com ping)
 │     ├─ premium.py            # compatibilidade (tudo grátis)
 │     └─ owner.py              # comandos de dono
 ├─ docs/                       # site (GitHub Pages): index.html, style.css, app.js, auth-config.js, admin.js, admin-config.js, admin-data.enc.json, .nojekyll
@@ -742,7 +852,7 @@ D:\BOT
 ├─ scripts/
 │  ├─ publish.ps1              # publica no GitHub + configura Pages em main:/docs
 │  └─ build_admin_data.mjs     # gera admin-config.js + admin-data.enc.json (PBKDF2 + AES-256-GCM)
-├─ tests/                      # suíte pytest (inclui test_branding.py)
+├─ tests/                      # suíte pytest (inclui test_branding.py e test_bot_servers.py)
 └─ .github/workflows/tests.yml # CI (pytest; requer GitHub Actions habilitado)
 ```
 

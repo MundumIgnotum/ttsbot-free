@@ -76,6 +76,14 @@ Variáveis mais importantes:
 | `AUTH_SERVER_URL` | `https://legere-auth.wispbyte.app` | Opcional. URL pública do `auth-server/` (sem barra no final). Ativa a busca das preferências aplicadas pelo botão **Aplicar pelo site**. |
 | `BOT_SYNC_SECRET` | segredo de 16 a 512 caracteres | Opcional, porém **obrigatório** para o site enviar preferências ao bot. Use exatamente o mesmo valor cadastrado no `.env` do `auth-server/` (ex.: `openssl rand -hex 32`). Vazio ou com menos de 16 caracteres desliga a sincronização. |
 | `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional. De quantos em quantos segundos o bot consulta o servidor de login (5 a 3600; padrão 20). |
+| `BOT_SERVERS` | vazio | Opcional (bot principal). Lista dos workers de TTS: `nome=https://url` separados por `,`, `;` ou quebra de linha. Ex.: `BOT_SERVERS=extra1=https://legere-2.wispbyte.app`. Sem isso o bot usa só a síntese local. |
+| `BOT_SERVER_SECRET` | vazio | Opcional, porém **obrigatório** para usar o pool. Segredo de 16+ caracteres, o **mesmo** no bot principal e em cada worker. |
+| `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional (bot principal). Intervalo do ping `GET /health` nos workers (5 a 3600). |
+| `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional (bot principal). Timeout de cada ping (0,5 a 60). |
+| `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional (bot principal). Timeout de cada `POST /synth` (5 a 300). |
+| `BOT_SERVER_MODE` | vazio (`bot`) | **Só no worker:** `worker` faz esta instância gerar áudio via HTTP para o bot principal, sem conectar no Discord (não precisa de `DISCORD_TOKEN`). |
+| `BOT_SERVER_NAME` | vazio | Opcional (worker). Nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname). |
+| `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker). Sínteses simultâneas (1 a 16). |
 
 Como o site chega ao bot: o botão **Aplicar pelo site** (configurador em `docs/`) grava as preferências pessoais de voz no
 `auth-server/`; o bot consulta `GET /api/bot/preferences` a cada `AUTH_SYNC_INTERVAL_SECONDS` e aplica no SQLite local
@@ -100,12 +108,47 @@ Se aparecer `PrivilegedIntentsRequired`, ative **Message Content Intent** em
 
 ---
 
+## Rodar como servidor de TTS (worker)
+
+O Legere Bot suporta **um bot só no Discord** apoiado por várias instâncias extras que geram o áudio TTS (veja
+[Vários servidores do bot](../README.md#vários-servidores-do-bot-pool-de-tts) no README principal). No Wispbyte,
+cada worker é um **servidor separado no painel** (o plano grátis permite **1 servidor por conta**, então os workers
+precisam de outras contas/hosts) rodando o **mesmo repositório**:
+
+1. Crie o servidor Python no Wispbyte e clone `https://github.com/MundumIgnotum/ttsbot-free` (branch `main`) como
+   no passo a passo acima, com `PY_FILE=Wispbyte/bot.py` e `REQUIREMENTS_FILE=Wispbyte/requirements.txt`.
+2. Em **Startup → Server Configuration**, cadastre:
+   - `BOT_SERVER_MODE=worker`
+   - `BOT_SERVER_SECRET=<mesmo segredo do bot principal, 16+ caracteres>` (ex.: `openssl rand -hex 32`)
+   - `BOT_SERVER_NAME=Legere Worker 2` (opcional; é o nome que aparece no `/setserverviaping`)
+   - `BOT_SERVER_CONCURRENCY=2` (opcional, 1 a 16)
+   - **Não precisa de `DISCORD_TOKEN`** (não conecta no Discord).
+   - `DATA_DIR=Wispbyte/data` e `CACHE_MAX_MB=64` continuam recomendados (cache de áudio do worker).
+3. A porta HTTP do worker é a variável **`SERVER_PORT`** que o próprio Wispbyte já define (se quiser fixar outra,
+   use `BOT_SERVER_PORT`; a ordem é `BOT_SERVER_PORT` → `SERVER_PORT` → `PORT` → `8080`). O worker escuta em
+   `0.0.0.0` e usa o domínio público do servidor (ex.: `https://legere-2.wispbyte.app`).
+4. Inicie o worker: o console mostra
+   `Legere Bot worker server 'Legere Worker 2' listening on http://0.0.0.0:<porta> (GET /health, POST /synth)`.
+   Se `BOT_SERVER_SECRET` faltar ou tiver menos de 16 caracteres, ele mostra um erro e para.
+5. No **bot principal** (outro servidor), cadastre `BOT_SERVERS=worker2=https://legere-2.wispbyte.app` (separe vários
+   por vírgula) e o **mesmo** `BOT_SERVER_SECRET`, faça **Pull** e reinicie. No console do bot principal aparece o
+   ping de cada worker online; no Discord, `/setserverviaping` (administrador) mostra os servidores e deixa escolher
+   um manualmente ou voltar ao **Automático (menor ping)**.
+
+Os endpoints do worker (`GET /health` e `POST /synth`) exigem o cabeçalho `X-Bot-Server-Secret`; quem não enviar o
+segredo certo recebe `401`. O worker não guarda preferências nem conecta em voz: só sintetiza o texto recebido e
+devolve `audio/mpeg` (ou `audio/wav` no modo `espeak`). Se o worker cair, o bot principal troca para outro online ou
+gera o áudio localmente — nenhuma configuração do Discord é perdida.
+
+---
+
 ## Limites do plano grátis do Wispbyte
 
 - **512 MB de RAM**, **1 GB de disco** e **35% de CPU** (o servidor pode ser parado se a média de CPU ficar
   acima de ~15% por muito tempo). Para servidores pequenos/médios com `edge`/`gtts` costuma caber; uso pesado
   de voz/áudio pode esbarrar no limite.
-- **Um bot por servidor** (não rode duas instâncias do Legere Bot no mesmo servidor).
+- **Um bot por servidor** (não rode duas instâncias do Legere Bot no mesmo servidor). Para usar o pool de TTS, cada
+  worker extra precisa de outro servidor/conta (veja [Rodar como servidor de TTS (worker)](#rodar-como-servidor-de-tts-worker)).
 - Faça login em <https://wispbyte.com/client> pelo menos a cada **14 dias** para o servidor grátis não ser parado.
 - O `espeak` não funciona (sem `espeak-ng`); use os modos `edge` (padrão) ou `gtts`.
 - O site e a área administrativa continuam no GitHub Pages (`docs/`); o Wispbyte roda somente o bot.
@@ -156,6 +199,8 @@ Como interpretar:
 | `No space left on device` | Disco de 1 GB cheio (dependências + FFmpeg + cache). | Reduza `CACHE_MAX_MB` (ex.: `32`), limpe `Wispbyte/data/cache` e reinstale. |
 | `PrivilegedIntentsRequired` | Message Content Intent desativada no Developer Portal. | Ative a intent em **Bot → Privileged Gateway Intents** e reinicie. |
 | `espeak` indisponível | Esperado no Wispbyte. | Use `edge` ou `gtts` nas configurações de voz. |
+| Worker para com `BOT_SERVER_SECRET is missing or shorter than 16 characters` | `BOT_SERVER_MODE=worker` sem segredo válido. | Cadastre `BOT_SERVER_SECRET` com 16+ caracteres (o mesmo do bot principal) e reinicie. |
+| `/setserverviaping` mostra `Unauthorized` em um servidor | O `BOT_SERVER_SECRET` do bot principal é diferente do worker. | Use exatamente o mesmo valor nos dois e reinicie ambos. |
 | Servidor parado por CPU | Média de CPU acima do limite do plano grátis. | Reduza o uso simultâneo de voz, use mensagens mais curtas ou migre para plano pago/VPS. |
 
 ## Testar localmente
