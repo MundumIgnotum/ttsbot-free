@@ -170,6 +170,9 @@ class Config:
     bot_server_ping_timeout_seconds: float = 3.0
     bot_server_synth_timeout_seconds: float = 45.0
     bot_servers: tuple[tuple[str, str], ...] = ()
+    # Intervalo entre trocas do diario de configuracoes (setup, vozes, prefixos...)
+    # com os servidores de BOT_SERVERS (ttsbot/settings_sync.py).
+    bot_settings_sync_interval_seconds: float = 20.0
     # Modo cluster (BOT_SERVER_MODE=cluster): eleicao entre os pares de BOT_SERVERS.
     bot_cluster_can_lead: bool = True
     bot_cluster_heartbeat_seconds: float = 2.0
@@ -293,6 +296,9 @@ class Config:
                 "BOT_SERVER_SYNTH_TIMEOUT_SECONDS", 45.0, 5.0, 300.0
             ),
             bot_servers=parse_bot_servers(os.getenv("BOT_SERVERS")),
+            bot_settings_sync_interval_seconds=_server_float(
+                "BOT_SETTINGS_SYNC_INTERVAL_SECONDS", 20.0, 5.0, 3600.0
+            ),
             bot_cluster_can_lead=_parse_bool(os.getenv("BOT_CLUSTER_CAN_LEAD"), True),
             bot_cluster_heartbeat_seconds=cluster_heartbeat,
             bot_cluster_lease_seconds=cluster_lease,

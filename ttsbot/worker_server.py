@@ -6,8 +6,11 @@ sintetizar cada mensagem (veja ``ttsbot/server_pool.py``). Cada servidor expoe:
 - ``GET /health`` -> ``{"ok": true, "service": "legere-tts-server", "name": ...}``
 - ``POST /synth``  -> recebe ``{text, mode, voice, rate, pitch, volume}`` e devolve
   os bytes do audio (``audio/mpeg`` ou ``audio/wav``).
+- ``GET/POST /settings/changes`` -> replica local das configuracoes (setup,
+  vozes, prefixos...) trocada com o bot/outros servidores; veja
+  ``ttsbot/settings_sync.py``.
 
-Os dois endpoints exigem o cabecalho ``X-Bot-Server-Secret`` com o mesmo valor
+Todos os endpoints exigem o cabecalho ``X-Bot-Server-Secret`` com o mesmo valor
 de ``BOT_SERVER_SECRET`` configurado no bot principal. Para rodar neste modo:
 ``BOT_SERVER_MODE=worker`` (nao precisa de ``DISCORD_TOKEN``).
 """
@@ -28,6 +31,12 @@ from aiohttp import web
 from .catalog import Catalog
 from .config import Config
 from .constants import BOT_SERVER_PROTOCOL, BOT_SERVER_SECRET_HEADER, BOT_SERVER_SERVICE
+from .settings_sync import (
+    MAX_ENTRIES,
+    SETTINGS_MAX_BODY_BYTES,
+    SETTINGS_SYNC_PATH,
+    SettingsReplica,
+)
 from .tts.engines import Synthesizer, SynthRequest, TTSEngineError
 
 log = logging.getLogger(__name__)
@@ -45,6 +54,7 @@ if hasattr(web, "AppKey"):
     STARTED_KEY: Any = web.AppKey("started_at", float)
     SEMAPHORE_KEY: Any = web.AppKey("synth_semaphore", asyncio.Semaphore)
     SECRET_KEY: Any = web.AppKey("secret", str)
+    SETTINGS_KEY: Any = web.AppKey("settings_replica", SettingsReplica)
 else:  # pragma: no cover - aiohttp antigo
     CONFIG_KEY = "config"
     SYNTH_KEY = "synth"
@@ -52,6 +62,7 @@ else:  # pragma: no cover - aiohttp antigo
     STARTED_KEY = "started_at"
     SEMAPHORE_KEY = "synth_semaphore"
     SECRET_KEY = "secret"
+    SETTINGS_KEY = "settings_replica"
 
 
 def worker_name(config: Config) -> str:
@@ -212,6 +223,80 @@ async def handle_synth(request: web.Request) -> web.Response:
     )
 
 
+async def handle_settings_get(request: web.Request) -> web.Response:
+    """Devolve o diario de configuracoes local (para outro servidor sincronizar)."""
+    if not _authorized(request):
+        return _unauthorized()
+    replica: SettingsReplica = request.app[SETTINGS_KEY]
+    try:
+        entries = await replica.export()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Could not read the shared settings replica")
+        return web.json_response(
+            {"ok": False, "error": "settings store unavailable"},
+            status=500,
+            headers={"Cache-Control": "no-store"},
+        )
+    return web.json_response(
+        {"ok": True, "origin": replica.origin, "entries": entries},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_settings_post(request: web.Request) -> web.Response:
+    """Recebe o diario de outro servidor, aplica o que for mais novo e devolve o local."""
+    if not _authorized(request):
+        return _unauthorized()
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid JSON body"}, status=400)
+    if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
+        return web.json_response(
+            {"ok": False, "error": "entries must be a list"}, status=400
+        )
+    entries = payload["entries"]
+    if len(entries) > MAX_ENTRIES:
+        return web.json_response({"ok": False, "error": "too many entries"}, status=400)
+    origin = payload.get("origin")
+    if origin is not None and not isinstance(origin, str):
+        return web.json_response({"ok": False, "error": "invalid origin"}, status=400)
+
+    replica: SettingsReplica = request.app[SETTINGS_KEY]
+    try:
+        applied, skipped, current = await replica.merge(entries)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Could not merge the shared settings received from a peer")
+        return web.json_response(
+            {"ok": False, "error": "settings store unavailable"},
+            status=500,
+            headers={"Cache-Control": "no-store"},
+        )
+    if applied:
+        sender = (origin or "?").strip()[:60] or "?"
+        log.info(
+            "Settings replica applied %d change(s) received from '%s' (%d already "
+            "up to date or invalid)",
+            applied,
+            sender,
+            skipped,
+        )
+    return web.json_response(
+        {
+            "ok": True,
+            "origin": replica.origin,
+            "applied": applied,
+            "skipped": skipped,
+            "entries": current,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def create_worker_app(
     config: Config,
     *,
@@ -219,6 +304,7 @@ def create_worker_app(
     catalog: Catalog | None = None,
     name: str | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
+    settings_replica: SettingsReplica | None = None,
 ) -> web.Application:
     """Monta a aplicacao aiohttp do servidor de TTS (usada tambem nos testes)."""
     if synth is None:
@@ -229,15 +315,20 @@ def create_worker_app(
                 espeak_path=config.espeak_path,
             )
         synth = Synthesizer(config, catalog)
-    app = web.Application(client_max_size=max_body_bytes)
+    app = web.Application(
+        client_max_size=max(max_body_bytes, SETTINGS_MAX_BODY_BYTES)
+    )
     app[CONFIG_KEY] = config
     app[SYNTH_KEY] = synth
     app[NAME_KEY] = (name or worker_name(config))[:60]
     app[STARTED_KEY] = time.monotonic()
     app[SEMAPHORE_KEY] = asyncio.Semaphore(max(1, config.bot_server_concurrency))
     app[SECRET_KEY] = config.bot_server_secret or ""
+    app[SETTINGS_KEY] = settings_replica or SettingsReplica(config)
     app.router.add_get("/health", handle_health)
     app.router.add_post("/synth", handle_synth)
+    app.router.add_get(SETTINGS_SYNC_PATH, handle_settings_get)
+    app.router.add_post(SETTINGS_SYNC_PATH, handle_settings_post)
 
     if catalog is not None:
         async def _load_catalog(_app: web.Application) -> None:

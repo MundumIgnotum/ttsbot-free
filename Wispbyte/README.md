@@ -76,11 +76,12 @@ Variáveis mais importantes:
 | `AUTH_SERVER_URL` | `https://legere-auth.wispbyte.app` | Opcional. URL pública do `auth-server/` (sem barra no final). Ativa a busca das preferências aplicadas pelo botão **Aplicar pelo site**. |
 | `BOT_SYNC_SECRET` | segredo de 16 a 512 caracteres | Opcional, porém **obrigatório** para o site enviar preferências ao bot. Use exatamente o mesmo valor cadastrado no `.env` do `auth-server/` (ex.: `openssl rand -hex 32`). Vazio ou com menos de 16 caracteres desliga a sincronização. |
 | `AUTH_SYNC_INTERVAL_SECONDS` | `20` | Opcional. De quantos em quantos segundos o bot consulta o servidor de login (5 a 3600; padrão 20). |
-| `BOT_SERVERS` | vazio | Opcional (bot principal). Lista dos workers de TTS: `nome=https://url` separados por `,`, `;` ou quebra de linha. Ex.: `BOT_SERVERS=extra1=https://legere-2.wispbyte.app`. Sem isso o bot usa só a síntese local. |
+| `BOT_SERVERS` | vazio | Opcional (bot principal). Lista dos workers de TTS: `nome=https://url` separados por `,`, `;` ou quebra de linha. Ex.: `BOT_SERVERS=extra1=https://legere-2.wispbyte.app`. Sem isso o bot usa só a síntese local. Com `BOT_SERVER_SECRET`, os servidores também **compartilham as configurações salvas** (canal de setup, vozes, prefixos, limites, apelidos...): quem não tem um dado recebe de quem tem e, quando mais de um tem, vale a alteração mais recente (comparada campo a campo). |
 | `BOT_SERVER_SECRET` | vazio | Opcional, porém **obrigatório** para usar o pool. Segredo de 16+ caracteres, o **mesmo** no bot principal e em cada worker. |
 | `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional (bot principal). Intervalo do ping `GET /health` nos workers (5 a 3600). |
 | `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional (bot principal). Timeout de cada ping (0,5 a 60). |
 | `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional (bot principal). Timeout de cada `POST /synth` (5 a 300). |
+| `BOT_SETTINGS_SYNC_INTERVAL_SECONDS` | `20` | Opcional. Intervalo entre as trocas das configurações salvas com os servidores de `BOT_SERVERS` (5 a 3600). |
 | `BOT_SERVER_MODE` | vazio (`bot`) | **Só no worker:** `worker` faz esta instância gerar áudio via HTTP para o bot principal, sem conectar no Discord (não precisa de `DISCORD_TOKEN`). **Cluster (sem chefe):** `cluster` faz todos os nós serem iguais e elegerem quem conecta o bot (veja [Modo cluster](#modo-cluster-sem-servidor-chefe)). |
 | `BOT_SERVER_NAME` | vazio | Opcional (worker/cluster). Nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname). No modo cluster é o nome **deste** nó e precisa existir em `BOT_SERVERS`. |
 | `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker/cluster). Sínteses simultâneas (1 a 16). |
@@ -137,12 +138,16 @@ precisam de outras contas/hosts) rodando o **mesmo repositório**:
 5. No **bot principal** (outro servidor), cadastre `BOT_SERVERS=worker2=https://legere-2.wispbyte.app` (separe vários
    por vírgula) e o **mesmo** `BOT_SERVER_SECRET`, faça **Pull** e reinicie. No console do bot principal aparece o
    ping de cada worker online; no Discord, `/setserverviaping` (administrador) mostra os servidores e deixa escolher
-   um manualmente ou voltar ao **Automático (menor ping)**.
+   um manualmente ou voltar ao **Automático (menor ping)**. Com o pool ativo, o bot principal também envia as
+   configurações salvas (setup, vozes, prefixos, limites, apelidos...) para os workers e recebe de volta o que
+   mudou neles: quem não tem um dado recebe de quem tem e, quando mais de um tem, vale a alteração mais recente
+   (veja [Configurações compartilhadas entre os servidores](../README.md#6-configurações-compartilhadas-entre-os-servidores)).
 
-Os endpoints do worker (`GET /health` e `POST /synth`) exigem o cabeçalho `X-Bot-Server-Secret`; quem não enviar o
-segredo certo recebe `401`. O worker não guarda preferências nem conecta em voz: só sintetiza o texto recebido e
-devolve `audio/mpeg` (ou `audio/wav` no modo `espeak`). Se o worker cair, o bot principal troca para outro online ou
-gera o áudio localmente — nenhuma configuração do Discord é perdida.
+Os endpoints do worker (`GET /health`, `POST /synth` e `GET/POST /settings/changes`) exigem o cabeçalho
+`X-Bot-Server-Secret`; quem não enviar o segredo certo recebe `401`. O worker não conecta em voz: sintetiza o texto
+recebido, devolve `audio/mpeg` (ou `audio/wav` no modo `espeak`) e guarda no próprio `DATA_DIR/ttsbot.db` uma réplica
+das configurações salvas do bot (por isso um bot novo ou com banco apagado recupera tudo ao reconectar). Se o worker
+cair, o bot principal troca para outro online ou gera o áudio localmente — nenhuma configuração do Discord é perdida.
 
 ---
 
@@ -171,6 +176,7 @@ DISCORD_TOKEN=<o mesmo token do bot>
 # BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30 (padrão 2)
 # BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120 (padrão 6; sempre >= 3x o batimento)
 # BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300 (padrão 5)
+# BOT_SETTINGS_SYNC_INTERVAL_SECONDS=20     # 5 a 3600 (padrão 20): troca das configurações salvas entre os nós
 ```
 
 - **`BOT_SERVERS`** precisa ter **todos os nós, inclusive o próprio** (o `BOT_SERVER_NAME` de cada nó é o nome dele
@@ -182,6 +188,11 @@ DISCORD_TOKEN=<o mesmo token do bot>
 - **O que é replicado:** o líder envia snapshots do SQLite (`Wispbyte/data/ttsbot.db` ou `DATA_DIR/ttsbot.db`) aos
   seguidores a cada `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` quando o banco muda; quem assumir restaura o snapshot
   antes de conectar o bot. Alterações dos últimos segundos antes de uma queda brusca podem se perder.
+- **Configurações compartilhadas:** além do snapshot, os nós trocam o diário de configurações salvas (setup, vozes,
+  prefixos, limites, apelidos...) via `GET/POST /settings/changes` e guardam uma réplica no próprio
+  `DATA_DIR/ttsbot.db`; quem assume reaplica por cima do snapshot as configurações locais que ele ainda não tinha.
+  Os detalhes (quem não tem recebe, mais recente vence) estão em
+  [Configurações compartilhadas entre os servidores](../README.md#6-configurações-compartilhadas-entre-os-servidores).
 - **Como conferir:** no console cada nó mostra `Legere Bot cluster node '<nome>' listening on ...`; o líder mostra
   `Cluster node '<nome>' was elected the bot host (term N)` e os seguidores recebem snapshots. Com o segredo,
   `GET https://<url-do-no>/peer/status` (cabeçalho `X-Bot-Server-Secret`) mostra `role`, `leader`, `term`,

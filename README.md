@@ -8,7 +8,7 @@ original agora funciona de graça, e os limites do servidor são configuráveis 
 - **Tradução gratuita:** endpoint público do Google Translate (sem chave de API).
 - **Banco de dados:** SQLite local (substitui o PostgreSQL).
 - **Paridade de comandos:** comandos híbridos (prefixo `-` + slash), menus de contexto, pipeline de limpeza de mensagens, embeds e mensagens iguais às do original.
-- **Vários servidores do bot (pool de TTS):** um único bot conectado ao Discord pode gerar o áudio em **várias instâncias deste mesmo bot** rodando em modo servidor (`BOT_SERVER_MODE=worker`). O bot testa o ping de cada uma, usa a de **menor ping** no modo automático, **troca sozinho** se a atual cair/falhar e ainda **cai para a síntese local** se todas falharem. O comando `/setserverviaping` mostra cada servidor com o ping e permite fixar um manualmente ou voltar ao automático. No **modo cluster** (`BOT_SERVER_MODE=cluster`) **não existe servidor chefe**: todas as instâncias são iguais, elegem sozinhas qual conecta o bot no Discord e outra assume automaticamente se ela cair.
+- **Vários servidores do bot (pool de TTS):** um único bot conectado ao Discord pode gerar o áudio em **várias instâncias deste mesmo bot** rodando em modo servidor (`BOT_SERVER_MODE=worker`). O bot testa o ping de cada uma, usa a de **menor ping** no modo automático, **troca sozinho** se a atual cair/falhar e ainda **cai para a síntese local** se todas falharem. O comando `/setserverviaping` mostra cada servidor com o ping e permite fixar um manualmente ou voltar ao automático. No **modo cluster** (`BOT_SERVER_MODE=cluster`) **não existe servidor chefe**: todas as instâncias são iguais, elegem sozinhas qual conecta o bot no Discord e outra assume automaticamente se ela cair. Em qualquer um dos modos, os servidores também **compartilham as configurações salvas** (canal de setup, vozes, prefixos, limites, apelidos...): quem não tem um dado recebe de quem tem e, quando mais de um tem, vale a alteração mais recente.
 - **Novo:** avatar do bot por servidor grátis, limites por servidor com `ilimitado`, ajustes de tom/volume da voz, e um site estático em `docs/` (GitHub Pages) com login OAuth2 do Discord, **código de verificação (`verify_key`)**, **primeiros passos**, **códigos do Legere Bot** (comandos prontos para copiar), **configurador do bot** para montar comandos `/set`, registro das permissões aceitas e **área administrativa criptografada** (onde ficam os dados detalhados do perfil e a aba **logins**). Inclui ainda o servidor de login opcional em [`auth-server/`](auth-server/README.md) (Node.js, zero dependências), que guarda login/servidores/autorizações/`verify_key` no servidor, envia-os automaticamente ao painel admin e, com `GITHUB_TOKEN`, criptografa tudo e faz **commit do blob atualizado de volta no GitHub**.
 
 - **Repositório:** <https://github.com/MundumIgnotum/ttsbot-free>
@@ -119,6 +119,7 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `BOT_SERVER_PING_INTERVAL_SECONDS` | `15` | Opcional — intervalo entre os pings `GET /health` nos servidores (5 a 3600 s). |
 | `BOT_SERVER_PING_TIMEOUT_SECONDS` | `3` | Opcional — tempo máximo de espera de cada ping (0,5 a 60 s). |
 | `BOT_SERVER_SYNTH_TIMEOUT_SECONDS` | `45` | Opcional — tempo máximo de espera de cada `POST /synth` (5 a 300 s). |
+| `BOT_SETTINGS_SYNC_INTERVAL_SECONDS` | `20` | Opcional — intervalo entre as trocas de configurações salvas (setup, vozes, prefixos...) com os servidores de `BOT_SERVERS` (5 a 3600 s). Veja [Configurações compartilhadas entre os servidores](#6-configurações-compartilhadas-entre-os-servidores). |
 | `BOT_SERVER_MODE` | `bot` | Opcional — `bot` (instância normal, conecta no Discord), `worker` (servidor de TTS via HTTP, **não** conecta no Discord e não precisa de `DISCORD_TOKEN`) ou `cluster` (todos os nós iguais, sem servidor chefe: um é eleito para conectar o bot; veja [Modo cluster](#5-modo-cluster-sem-servidor-chefe)). |
 | `BOT_SERVER_NAME` | vazio | Opcional (worker/cluster) — nome exibido em `GET /health` e no `/setserverviaping` (padrão: hostname). No modo `cluster` é o nome **deste** nó e precisa existir em `BOT_SERVERS`. |
 | `BOT_CLUSTER_CAN_LEAD` | `1` | Opcional (cluster) — `1` permite que o nó hospede o bot (exige `DISCORD_TOKEN`); `0` faz o nó só votar, gerar TTS e guardar snapshots. |
@@ -656,12 +657,14 @@ BOT_SERVER_CONCURRENCY=2        # sínteses simultâneas (1 a 16)
 - **Não precisa de `DISCORD_TOKEN`** (o worker não conecta no Discord; o `bot.py` desvia para o servidor HTTP).
 - Sem `BOT_SERVER_SECRET` (ou com menos de 16 caracteres) o worker se recusa a iniciar e sai com erro no log.
 - `BOT_SERVER_NAME` é o nome exibido no `/setserverviaping` e em `GET /health` (padrão: hostname).
-- Endpoints expostos (os dois exigem o cabeçalho `X-Bot-Server-Secret` igual a `BOT_SERVER_SECRET`; sem ele ou
+- Endpoints expostos (todos exigem o cabeçalho `X-Bot-Server-Secret` igual a `BOT_SERVER_SECRET`; sem ele ou
   com valor errado respondem `401`):
   - `GET /health` → `{"ok": true, "service": "legere-tts-server", "protocol": 1, "name": "...", "uptime_seconds": ...}`
   - `POST /synth` com JSON `{"text": "...", "mode": "edge|gtts|espeak", "voice": "...", "rate": 1.0, "pitch": 0, "volume": 0}`
     → devolve os bytes do áudio (`audio/mpeg` ou `audio/wav`, cabeçalhos `X-Cache-Hit` e `X-File-Ext`). O worker usa o
     cache de áudio local dele; textos inválidos dão `400` e falha do motor TTS dá `502`.
+  - `GET/POST /settings/changes` → diário de configurações usado pelo compartilhamento automático entre os
+    servidores (veja [Configurações compartilhadas entre os servidores](#6-configurações-compartilhadas-entre-os-servidores)).
 - Use **HTTPS** (ex.: o domínio público do Wispbyte/reverse proxy) e não exponha o worker sem o segredo.
 
 ### 2. Apontar o bot principal para os workers
@@ -746,6 +749,7 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
 # BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30: intervalo do batimento cardíaco do líder
 # BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120: validade do líder sem batimento (fica sempre >= 3x o batimento)
 # BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300: intervalo dos snapshots do SQLite
+# BOT_SETTINGS_SYNC_INTERVAL_SECONDS=20     # 5 a 3600: troca das configuracoes salvas com os outros nos
 ```
 
 - **`BOT_SERVER_NAME`** precisa ser exatamente um dos nomes de `BOT_SERVERS` (sem diferenciar maiúsculas/minúsculas).
@@ -775,6 +779,39 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
   (`follower`/`candidate`/`leader`), `term`, `leader`, `active_leader`, `quorum`, `snapshot` e `bot_running`.
 - O nó que caiu e voltou entra como seguidor e recebe o snapshot atual do líder automaticamente; não é preciso
   reconfigurar nada.
+- **Configurações compartilhadas:** além do snapshot, todos os nós mantêm uma réplica das configurações no próprio
+  `DATA_DIR/ttsbot.db` (via `GET/POST /settings/changes`); ao virar líder, o nó reaplica por cima do snapshot as
+  configurações locais que ele ainda não tinha. Veja
+  [Configurações compartilhadas entre os servidores](#6-configurações-compartilhadas-entre-os-servidores).
+
+### 6. Configurações compartilhadas entre os servidores
+
+Com `BOT_SERVERS` e `BOT_SERVER_SECRET` configurados (no bot principal + workers, ou em todos os nós do cluster),
+os servidores **compartilham automaticamente as configurações salvas**: canal de setup, cargo e prefixo obrigatórios,
+prefixo de comandos, idioma de tradução, modo de voz do servidor, vozes por servidor e por usuário
+(`speaking_rate`, `pitch`, `volume`), usuários banidos do bot, modo de voz do usuário e apelidos (`/set nick`).
+
+- **Quem não tem, recebe:** se um servidor não tem um valor (banco novo, resetado ou que nunca foi configurado),
+  ele copia o valor de um servidor que tem.
+- **Mais recente vence:** quando mais de um servidor tem valores diferentes para o mesmo campo, vale a alteração
+  **mais recente** — cada campo é comparado separadamente (ex.: um servidor tem o canal de setup mais novo e outro
+  tem a voz mais nova; os dois valores são combinados). Em empate de horário, o nome do servidor decide, então
+  mantenha os relógios dos servidores razoavelmente sincronizados. Remoções e resets (ex.: `/set nick` sem nome,
+  voz removida) também são replicados e não "ressuscitam" a partir de outro servidor.
+- **Valores antigos:** configurações que já existiam antes desta versão (ou antes de ativar o compartilhamento) são
+  semeadas como as mais antigas: servem para preencher quem não tem o dado, mas perdem para qualquer alteração
+  feita depois em qualquer servidor.
+- **Como funciona:** cada servidor grava um diário de alterações no próprio `DATA_DIR/ttsbot.db` (o relógio lógico
+  fica em `DATA_DIR/sync_clock.json`; o nome do servidor é `BOT_SERVER_NAME` ou um nome aleatório salvo em
+  `DATA_DIR/sync_origin.txt`). A cada `BOT_SETTINGS_SYNC_INTERVAL_SECONDS` o servidor que está rodando o bot troca
+  esse diário com cada peer de `BOT_SERVERS` via `GET/POST /settings/changes` (protegido por `X-Bot-Server-Secret`,
+  o mesmo de `/health` e `/synth`); os workers/nós do cluster guardam uma réplica completa das configurações no
+  próprio `DATA_DIR/ttsbot.db`. Não é preciso configurar nada além de `BOT_SERVERS` e `BOT_SERVER_SECRET`.
+- **Acompanhar no log:** o bot mostra `Settings sync: applied N change(s) from server '<nome>'` quando aplica
+  novidades e um aviso (no máximo a cada 60 s) se algum servidor estiver inacessível; os workers mostram
+  `Settings replica applied N change(s) received from '<nome>'`. Sem `BOT_SERVERS` ou sem um `BOT_SERVER_SECRET`
+  válido o compartilhamento fica desligado (o resto continua funcionando igual).
+- Use `BOT_SETTINGS_SYNC_INTERVAL_SECONDS` (5 a 3600, padrão `20`) para mudar a frequência da troca.
 
 ---
 
@@ -899,7 +936,8 @@ D:\BOT
 │  ├─ pipeline.py              # decide se a mensagem vira TTS e enfileira
 │  ├─ player.py                # fila, prefetch na RAM e reprodução por servidor
 │  ├─ server_pool.py           # pool de servidores do bot: ping, menor ping, failover, escolha manual
-│  ├─ worker_server.py         # modo worker: servidor HTTP (GET /health, POST /synth)
+│  ├─ settings_sync.py         # compartilhamento das configurações salvas entre os servidores (LWW por campo)
+│  ├─ worker_server.py         # modo worker: servidor HTTP (GET /health, POST /synth, GET/POST /settings/changes)
 │  ├─ cluster.py               # modo cluster (sem servidor chefe): eleição, snapshots do SQLite e supervisor do bot
 │  ├─ prefs_sync.py            # busca preferências de voz aplicadas pelo site
 │  ├─ tts/

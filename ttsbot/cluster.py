@@ -13,7 +13,11 @@ mesmo codigo e nao existe um "bot principal" fixo:
   maioria; se ele cair, os seguidores elegem outro no e o bot volta sozinho;
 - o lider replica o SQLite do bot (``ttsbot.db``) para os seguidores por
   snapshots; quem for eleito depois restaura o ultimo snapshot antes de
-  conectar o bot.
+  conectar o bot;
+- todos os nos tambem mantem uma replica das configuracoes no proprio
+  ``ttsbot.db`` (``/settings/changes``, veja ``ttsbot/settings_sync.py``); ao
+  restaurar o snapshot, o novo lider reaplica por cima dele as configuracoes
+  locais que o snapshot ainda nao tinha.
 
 Arquivos de estado em ``DATA_DIR/peer``: ``state.json`` (termo e voto),
 ``snapshot.db`` + ``snapshot.json`` (ultimo snapshot conhecido) e
@@ -44,6 +48,8 @@ from aiohttp import web
 
 from .config import Config
 from .constants import BOT_SERVER_SECRET_HEADER, BOT_SERVER_USER_AGENT
+from .database import Database
+from .settings_sync import resolve_sync_origin, sync_state_path
 from .worker_server import MAX_BODY_BYTES, SECRET_KEY, SYNTH_KEY, create_worker_app
 
 log = logging.getLogger(__name__)
@@ -86,6 +92,52 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
+
+
+def _read_local_journal(db_path: Path) -> list[dict[str, Any]]:
+    """Le o diario de sync_changes do ttsbot.db local (antes do snapshot substitui-lo).
+
+    Serve para nao perder configuracoes que este no gravou e que o snapshot do
+    lider ainda nao tinha. Banco inexistente, antigo (sem a tabela) ou corrompido
+    devolve lista vazia.
+    """
+    if not db_path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+    except sqlite3.Error:
+        return []
+    try:
+        try:
+            rows = conn.execute(
+                'SELECT entity, "key", field, value, stamp, origin FROM sync_changes'
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+    finally:
+        conn.close()
+    entries: list[dict[str, Any]] = []
+    for entity, key, field, raw, stamp, origin in rows:
+        if raw is None:
+            value: Any = None
+        else:
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+        if not _is_int(stamp):
+            continue
+        entries.append(
+            {
+                "entity": entity,
+                "key": key,
+                "field": field,
+                "value": value,
+                "stamp": int(stamp),
+                "origin": origin,
+            }
+        )
+    return entries
 
 
 @dataclass(frozen=True)
@@ -712,6 +764,22 @@ class ClusterNode:
         shutil.copyfile(self.snapshot_db_path, tmp)
         os.replace(tmp, db_path)
 
+    async def _merge_preserved_settings(self, entries: list[dict[str, Any]]) -> int:
+        """Reaplica no banco restaurado as configuracoes locais que o snapshot nao tinha."""
+        if not entries:
+            return 0
+        db = Database(self.config.db_path)
+        await db.connect()
+        try:
+            db.configure_sync(
+                resolve_sync_origin(self.config), sync_state_path(self.config)
+            )
+            applied, _skipped = await db.merge_changes(entries)
+            await db.sync_clock_to_journal()
+            return applied
+        finally:
+            await db.close()
+
     async def prepare_leader(self) -> bool:
         """Antes de conectar o bot: aplica o snapshot mais novo no ttsbot.db."""
         async with self._prep_lock:
@@ -732,10 +800,14 @@ class ClusterNode:
             )
             if not newer:
                 return False
+            # Configuracoes gravadas neste no e que ainda nao estavam no snapshot
+            # (ex.: mudancas feitas depois do ultimo snapshot do lider antigo).
+            local_entries = await asyncio.to_thread(_read_local_journal, db_path)
             await asyncio.to_thread(self._restore_db_from_snapshot, snap)
             self._applied = snap
             await asyncio.to_thread(self._write_applied, snap)
             self._last_db_sig = None
+            preserved = await self._merge_preserved_settings(local_entries)
             log.info(
                 "Cluster node '%s' restored snapshot (%d, %d) from %s before starting the bot",
                 self.self_name,
@@ -743,6 +815,13 @@ class ClusterNode:
                 snap.seq,
                 snap.source or "?",
             )
+            if preserved:
+                log.info(
+                    "Cluster node '%s' kept %d local setting change(s) that were not in the "
+                    "snapshot",
+                    self.self_name,
+                    preserved,
+                )
             return True
 
     # ---------------------------------------------------------------- election

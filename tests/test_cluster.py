@@ -47,6 +47,7 @@ from ttsbot.config import Config
 from ttsbot.constants import BOT_SERVER_SECRET_HEADER
 from ttsbot.database import Database
 from ttsbot.server_pool import ServerPool
+from ttsbot.settings_sync import sync_state_path
 
 SECRET = "cluster-secret-0123456789abcdef"
 THREE_SERVERS = {
@@ -81,6 +82,7 @@ ENV_KEYS = (
     "BOT_SERVER_PING_INTERVAL_SECONDS",
     "BOT_SERVER_PING_TIMEOUT_SECONDS",
     "BOT_SERVER_SYNTH_TIMEOUT_SECONDS",
+    "BOT_SETTINGS_SYNC_INTERVAL_SECONDS",
     "BOT_SERVERS",
     "BOT_CLUSTER_CAN_LEAD",
     "BOT_CLUSTER_HEARTBEAT_SECONDS",
@@ -716,6 +718,89 @@ async def test_publish_receive_and_restore_snapshot(tmp_path: Path):
     info4 = await leader.publish_snapshot(force_term=True)
     assert info4 is not None and info4.term == 3 and info4.seq == 1
     assert info4.key() > info3.key()
+
+
+async def test_prepare_leader_keeps_local_settings_missing_from_snapshot(tmp_path: Path):
+    clock = FakeClock()
+    urls = THREE_SERVERS
+    guild_id = 1234567890
+    user_id = 987654321
+
+    # Leader alpha saved some settings and published them as a snapshot.
+    alpha_cfg = make_config(tmp_path, "alpha", urls)
+    alpha = ClusterNode(alpha_cfg, clock=clock)
+    alpha.role = ROLE_LEADER
+    alpha.term = 2
+    alpha.leader_name = "alpha"
+    alpha._lease_valid_until = clock.now + 30.0
+    alpha_db = Database(alpha_cfg.db_path)
+    await alpha_db.connect()
+    try:
+        await alpha_db.enable_sync("alpha", sync_state_path(alpha_cfg))
+        await alpha_db.update_guild(guild_id, channel=111, prefix="!")
+        await alpha_db.update_guild(guild_id, auto_join=False)
+    finally:
+        await alpha_db.close()
+    info = await alpha.publish_snapshot(force_term=True)
+    assert info is not None
+    snapshot_bytes = alpha.snapshot_db_path.read_bytes()
+
+    # Follower beta had a setting saved before sync existed, received alpha's
+    # snapshot, then saved settings alpha did not have yet.
+    beta_cfg = make_config(tmp_path, "beta", urls)
+    beta = ClusterNode(beta_cfg, clock=clock)
+    pre_sync = Database(beta_cfg.db_path)
+    await pre_sync.connect()
+    try:
+        await pre_sync.update_guild(guild_id, xsaid=False)  # saved before sync
+    finally:
+        await pre_sync.close()
+    assert await beta.receive_snapshot(info, snapshot_bytes) is True
+
+    beta_db = Database(beta_cfg.db_path)
+    await beta_db.connect()
+    try:
+        # enable_sync seeds the old xsaid=False with stamp 0.
+        await beta_db.enable_sync("beta", sync_state_path(beta_cfg))
+        await asyncio.sleep(0.01)
+        await beta_db.update_guild(guild_id, channel=222)  # newer than alpha's 111
+        await beta_db.set_guild_voice(guild_id, "edge", "en-US-GuyNeural")
+        await beta_db.set_nickname(guild_id, user_id, "Ally")
+        highest_before = max(e["stamp"] for e in await beta_db.export_changes())
+    finally:
+        await beta_db.close()
+
+    beta.role = ROLE_LEADER
+    beta.term = 3
+    beta.leader_name = "beta"
+    assert await beta.prepare_leader() is True
+
+    restored = Database(beta_cfg.db_path)
+    await restored.connect()
+    try:
+        settings = await restored.get_guild(guild_id)
+        assert settings.channel == 222  # beta's more recent change beat the snapshot
+        assert settings.prefix == "!"  # only in the snapshot
+        assert settings.xsaid is False  # seeded local value kept (not in the snapshot)
+        assert settings.auto_join is False
+        assert await restored.get_guild_voice(guild_id, "edge") == "en-US-GuyNeural"
+        assert await restored.get_nickname(guild_id, user_id) == "Ally"
+
+        # A new change after taking over still gets a stamp newer than all known ones.
+        await restored.enable_sync("beta", sync_state_path(beta_cfg))
+        await restored.update_guild(guild_id, msg_length=45)
+        entries = await restored.export_changes()
+        by_key = {(e["entity"], e["key"], e["field"]): e for e in entries}
+        msg = by_key[("guild", str(guild_id), "msg_length")]
+        assert msg["stamp"] > highest_before
+        assert msg["stamp"] > max(
+            e["stamp"] for e in entries if e is not msg
+        )
+    finally:
+        await restored.close()
+
+    # A second prepare_leader() for the same snapshot is a no-op.
+    assert await beta.prepare_leader() is False
 
 
 # --------------------------------------------------------------- end-to-end

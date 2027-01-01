@@ -19,6 +19,7 @@ from .database import Database
 from .player import PlayerManager
 from .prefs_sync import PreferencesSync
 from .server_pool import ServerPool
+from .settings_sync import SettingsSync
 from .tts.engines import Synthesizer
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class TTSBot(commands.Bot):
         self.start_time = time.time()
         self.gtts_disabled = False
         self.prefs_sync = PreferencesSync(self)
+        self.settings_sync = SettingsSync(self)
 
         self.add_check(self._global_check)
         self.tree.interaction_check = self._tree_check
@@ -220,6 +222,7 @@ class TTSBot(commands.Bot):
             log.info("Loaded extension %s", extension)
 
         await self.servers.start()
+        await self.settings_sync.start()
         await self.sync_commands()
         await self.prefs_sync.start()
 
@@ -269,6 +272,10 @@ class TTSBot(commands.Bot):
             await self.prefs_sync.stop()
         except Exception:
             log.exception("Error stopping preference sync")
+        try:
+            await self.settings_sync.stop()
+        except Exception:
+            log.exception("Error stopping settings sync")
         try:
             await self.players.close_all()
         except Exception:

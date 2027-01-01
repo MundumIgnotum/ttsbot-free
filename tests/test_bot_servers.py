@@ -298,6 +298,7 @@ def bot_server_env(monkeypatch):
         "BOT_SERVER_PING_INTERVAL_SECONDS",
         "BOT_SERVER_PING_TIMEOUT_SECONDS",
         "BOT_SERVER_SYNTH_TIMEOUT_SECONDS",
+        "BOT_SETTINGS_SYNC_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
     return monkeypatch
