@@ -173,6 +173,9 @@ class Main(commands.Cog):
             await ui.send_error(ctx, message)
             return
 
+        # Slash commands expire in 3 s; the voice handshake can take longer than that on
+        # slow hosts, so acknowledge the interaction before connecting.
+        await ctx.defer()
         try:
             await players.connect(guild, author_vc)
         except Exception as exc:
