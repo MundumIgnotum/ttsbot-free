@@ -6,11 +6,17 @@
  *    client_id + code_verifier. Nenhum Client Secret é usado neste site público.
  *    Os registros (login, servidores, autorizações, verify_key) ficam no
  *    localStorage deste navegador.
- *  - Servidor de login opcional (auth-server/, apiBase preenchido): o site
- *    redireciona para /oauth/login no servidor, que guarda state + PKCE + o
- *    Client Secret, grava login/servidores/autorizações/verify_key e devolve o
- *    utilizador com um código de handoff de uso único. O site troca o handoff
- *    por uma sessão em /api/handoff e carrega o perfil em /api/me.
+ *  - Servidor de login opcional (auth-server/, apiBase/apiBases preenchido): o
+ *    site redireciona para /oauth/login no servidor, que guarda state + PKCE +
+ *    o Client Secret, grava login/servidores/autorizações/verify_key e devolve
+ *    o utilizador com um código de handoff de uso único. O site troca o
+ *    handoff por uma sessão em /api/handoff e carrega o perfil em /api/me.
+ *  - Vários servidores de login (apiBases com 2+ URLs): o site testa
+ *    GET <servidor>/health em todos ao mesmo tempo e usa o que responder mais
+ *    rápido (menor ping); se todos falharem, usa o primeiro (ou o último
+ *    servidor usado nesta sessão). Com um único servidor não há teste de ping.
+ *    O servidor escolhido fica em sessionStorage (ttsbot.auth_server) para o
+ *    retorno do OAuth e as chamadas seguintes continuarem no mesmo servidor.
  *
  * Segurança:
  *  - O login de demonstração (usuário/senha abaixo) roda só no navegador e
@@ -132,18 +138,227 @@ const STORAGE_KEYS = {
   obtainedAt: "ttsbot.token_obtained_at",
   sessionToken: "ttsbot.auth_session_token",
   sessionExpiresAt: "ttsbot.auth_session_expires_at",
+  authServer: "ttsbot.auth_server",
 };
 
 /* ------------------------------------------- servidor de login (opcional) */
+// Vários servidores podem ser configurados em docs/auth-config.js (apiBase e/ou
+// apiBases). Com 2+ URLs o site testa GET <servidor>/health em todos ao mesmo
+// tempo e usa o que responder mais rápido (menor ping); com uma só URL usa-a
+// direto, sem teste. O escolhido fica em sessionStorage para o retorno do OAuth
+// (handoff) e a sessão continuarem no mesmo servidor.
+const AUTH_SERVER_CACHE_MS = 60000;
+const DEFAULT_HEALTH_PATH = "/health";
+const DEFAULT_PING_TIMEOUT_MS = 2500;
+const authServerState = {
+  selected: null,
+  key: "",
+  at: 0,
+  pending: null,
+  pendingKey: "",
+};
+
+function normalizeAuthBase(raw) {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  return /^https?:\/\/[^\s]+$/i.test(value) ? value.replace(/\/+$/, "") : "";
+}
+
 function authConfig() {
-  const cfg = window.LEGERE_AUTH_CONFIG;
-  const raw = cfg && typeof cfg.apiBase === "string" ? cfg.apiBase.trim() : "";
-  const apiBase = /^https?:\/\/[^\s]+$/i.test(raw) ? raw.replace(/\/+$/, "") : "";
-  return { apiBase };
+  const cfg = window.LEGERE_AUTH_CONFIG || {};
+  const bases = [];
+  const add = (raw) => {
+    const base = normalizeAuthBase(raw);
+    if (base && !bases.includes(base)) bases.push(base);
+  };
+  add(cfg.apiBase);
+  if (Array.isArray(cfg.apiBases)) {
+    for (const item of cfg.apiBases) add(item);
+  }
+  const healthRaw = typeof cfg.healthPath === "string" ? cfg.healthPath.trim() : "";
+  const healthPath = healthRaw.startsWith("/") ? healthRaw : DEFAULT_HEALTH_PATH;
+  const timeoutRaw = Number(cfg.pingTimeoutMs);
+  const pingTimeoutMs =
+    Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : DEFAULT_PING_TIMEOUT_MS;
+  return { apiBase: bases[0] || "", apiBases: bases, healthPath, pingTimeoutMs };
+}
+
+// Servidor de login em uso nesta página (depois da seleção, é o escolhido).
+function activeApiBase() {
+  const selected = authServerState.selected;
+  if (selected) return selected.base || "";
+  return authConfig().apiBase;
+}
+
+function storedAuthServer() {
+  return normalizeAuthBase(storageGet(STORAGE_KEYS.authServer));
+}
+
+function authCallbackActive() {
+  const query = new URLSearchParams(window.location.search || "");
+  return query.has("auth") || query.has("handoff");
+}
+
+function nowMs() {
+  if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+function makeAuthSelection(overrides) {
+  return {
+    base: "",
+    candidates: [],
+    probed: false,
+    healthy: null,
+    latencyMs: null,
+    sticky: false,
+    fallback: null,
+    ...overrides,
+  };
+}
+
+function rememberAuthSelection(selection) {
+  authServerState.selected = selection;
+  authServerState.key = selection.candidates.join("|");
+  authServerState.at = Date.now();
+  return selection;
+}
+
+async function pingAuthServer(base, healthPath, timeoutMs) {
+  const started = nowMs();
+  let timer = null;
+  let manualTimer = null;
+  const options = { method: "GET", cache: "no-store" };
+  if (typeof AbortController === "function") {
+    const controller = new AbortController();
+    options.signal = controller.signal;
+    timer = window.setTimeout(() => {
+      try {
+        controller.abort();
+      } catch (_err) {
+        /* ignora */
+      }
+    }, timeoutMs);
+  }
+  try {
+    const request = fetch(`${base}${healthPath}`, options);
+    // Corrida com timeout próprio: cobre também ambientes sem AbortController.
+    const timeout = new Promise((_resolve, reject) => {
+      manualTimer = window.setTimeout(() => reject(new Error("timeout")), timeoutMs);
+    });
+    const response = await Promise.race([request, timeout]);
+    const latencyMs = Math.max(0, nowMs() - started);
+    if (!response || !response.ok) return { base, ok: false, latencyMs: null };
+    return { base, ok: true, latencyMs };
+  } catch (_err) {
+    return { base, ok: false, latencyMs: null };
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    if (manualTimer !== null) window.clearTimeout(manualTimer);
+  }
+}
+
+async function selectAuthServer(options) {
+  const force = Boolean(options && options.force);
+  const { apiBases, healthPath, pingTimeoutMs } = authConfig();
+  const key = apiBases.join("|");
+  if (
+    !force &&
+    authServerState.selected &&
+    authServerState.key === key &&
+    Date.now() - authServerState.at < AUTH_SERVER_CACHE_MS
+  ) {
+    return authServerState.selected;
+  }
+  if (authServerState.pending && authServerState.pendingKey === key) {
+    return authServerState.pending;
+  }
+
+  const stored = storedAuthServer();
+  const storedValid = Boolean(stored && apiBases.includes(stored));
+  // No retorno do OAuth ou com sessão ativa, mantém o servidor já usado.
+  const sticky = storedValid && (authCallbackActive() || Boolean(currentSessionToken()));
+
+  if (apiBases.length === 0) {
+    return rememberAuthSelection(makeAuthSelection());
+  }
+  if (apiBases.length === 1) {
+    return rememberAuthSelection(makeAuthSelection({ base: apiBases[0], candidates: apiBases }));
+  }
+  if (sticky) {
+    return rememberAuthSelection(
+      makeAuthSelection({ base: stored, candidates: apiBases, sticky: true })
+    );
+  }
+
+  const pending = (async () => {
+    const results = await Promise.all(
+      apiBases.map((base) => pingAuthServer(base, healthPath, pingTimeoutMs))
+    );
+    let best = null;
+    for (const result of results) {
+      if (!result.ok) continue;
+      if (best === null || result.latencyMs < best.latencyMs) best = result;
+    }
+    if (best) {
+      return rememberAuthSelection(
+        makeAuthSelection({
+          base: best.base,
+          candidates: apiBases,
+          probed: true,
+          healthy: true,
+          latencyMs: best.latencyMs,
+        })
+      );
+    }
+    return rememberAuthSelection(
+      makeAuthSelection({
+        base: storedValid ? stored : apiBases[0],
+        candidates: apiBases,
+        probed: true,
+        healthy: false,
+        fallback: storedValid ? "stored" : "first",
+      })
+    );
+  })();
+  authServerState.pending = pending;
+  authServerState.pendingKey = key;
+  try {
+    return await pending;
+  } finally {
+    if (authServerState.pending === pending) {
+      authServerState.pending = null;
+      authServerState.pendingKey = "";
+    }
+  }
+}
+
+function authServerSummary() {
+  const { apiBases } = authConfig();
+  const base = activeApiBase();
+  const selected = authServerState.selected;
+  if (apiBases.length <= 1) return base ? `Servidor de login conectado (${base})` : "";
+  const count = apiBases.length;
+  if (!selected || !selected.probed) {
+    const suffix = selected && selected.sticky ? " (sessão atual)" : "";
+    return `Servidores de login conectados (${count}): usando ${base}${suffix}`;
+  }
+  if (selected.healthy && selected.latencyMs !== null) {
+    return (
+      `Servidores de login conectados (${count}): usando ${base} ` +
+      `(menor ping: ${Math.round(selected.latencyMs)} ms)`
+    );
+  }
+  const detail = selected.fallback === "stored" ? "último servidor usado" : "primeiro disponível";
+  return (
+    `Servidores de login conectados (${count}): sem resposta ao teste de ping; ` +
+    `usando ${base} (${detail})`
+  );
 }
 
 function currentRedirectDisplay() {
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   if (apiBase) return `${apiBase}/oauth/callback`;
   return oauthUsable() ? redirectUri() : `${redirectUri()} (abra por http/https para usar)`;
 }
@@ -151,16 +366,29 @@ function currentRedirectDisplay() {
 function renderAuthMode() {
   const note = $("auth-mode-note");
   if (!note) return;
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   note.textContent = apiBase
-    ? `Servidor de login conectado (${apiBase}): ao entrar com o Discord, seus logins, ` +
+    ? `${authServerSummary()}: ao entrar com o Discord, seus logins, ` +
       "servidores, autorizações e código de verificação são guardados no servidor e enviados " +
       "automaticamente para o painel administrativo."
     : "Modo estático (GitHub Pages): seus logins, servidores, autorizações e código de " +
       "verificação ficam salvos apenas neste navegador. Para enviar tudo automaticamente ao " +
       "painel administrativo, publique a pasta auth-server/ e coloque a URL do servidor em " +
-      "docs/auth-config.js (apiBase).";
+      "docs/auth-config.js (apiBase ou apiBases).";
 }
+
+// Compartilhado com admin.js (que usa o mesmo servidor escolhido).
+window.LEGERE_AUTH_SERVERS = Object.freeze({
+  normalizeBase: normalizeAuthBase,
+  candidates: () => authConfig().apiBases.slice(),
+  current: () => activeApiBase(),
+  selected: () => {
+    const selected = authServerState.selected;
+    if (!selected) return null;
+    return { ...selected, candidates: selected.candidates.slice() };
+  },
+  select: (options) => selectAuthServer(options),
+});
 
 const $ = (id) => document.getElementById(id);
 
@@ -338,7 +566,7 @@ function clearSession() {
 }
 
 function hasActiveSession() {
-  return authConfig().apiBase ? Boolean(currentSessionToken()) : Boolean(currentToken());
+  return activeApiBase() ? Boolean(currentSessionToken()) : Boolean(currentToken());
 }
 
 function rememberServerSession(token, expiresAt, record) {
@@ -356,6 +584,8 @@ function rememberServerSession(token, expiresAt, record) {
 
 function startServerOAuth(apiBase, flow, inviteGuild) {
   const mode = flow === "bot_invite" ? "bot_invite" : "login";
+  // Guarda o servidor escolhido para o retorno do OAuth (handoff) usar o mesmo.
+  storageSet(STORAGE_KEYS.authServer, apiBase);
   storageRemove(STORAGE_KEYS.guildId);
   storageRemove(STORAGE_KEYS.guildName);
   storageSet(STORAGE_KEYS.flow, mode);
@@ -385,7 +615,8 @@ async function startOAuth(flow, inviteGuild) {
     );
     return;
   }
-  const { apiBase } = authConfig();
+  // Com vários servidores configurados, escolhe o de menor ping antes de entrar.
+  const { base: apiBase } = await selectAuthServer();
   if (apiBase) {
     startServerOAuth(apiBase, flow, inviteGuild);
     return;
@@ -484,7 +715,7 @@ async function handleOAuthCallback() {
   const handoff = query.get("handoff");
   const authResult = query.get("auth");
   if (authResult || handoff) {
-    const { apiBase } = authConfig();
+    const { base: apiBase } = await selectAuthServer();
     let message = null;
     if (authResult === "error") {
       message =
@@ -663,7 +894,7 @@ function showGate(message) {
 function showOAuth(message) {
   if (adminHashActive()) return;
   showView("oauth");
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   $("redirect-uri").textContent = currentRedirectDisplay();
   if (apiBase) {
     const title = $("redirect-title");
@@ -1581,7 +1812,7 @@ function buildPreferencesPayload() {
 function updateConfigApplyState() {
   const button = $("config-apply");
   const note = $("config-apply-note");
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   const token = apiBase ? currentSessionToken() : null;
   const applying = Boolean(configState.applying);
   const canApply = Boolean(apiBase && token && !applying);
@@ -1609,7 +1840,7 @@ function updateConfigApplyState() {
 
 async function applyPreferencesFromSite() {
   if (configState.applying) return;
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   const token = currentSessionToken();
   if (!apiBase || !token) {
     setConfigStatus("Entre com o Discord pelo site para aplicar as preferências diretamente.", true);
@@ -2004,7 +2235,7 @@ async function loadServerProfile(apiBase) {
 }
 
 async function loadProfile() {
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   if (apiBase) {
     await loadServerProfile(apiBase);
     return;
@@ -2417,7 +2648,7 @@ function bindEvents() {
 }
 
 function logoutServerSession() {
-  const { apiBase } = authConfig();
+  const apiBase = activeApiBase();
   const sessionToken = currentSessionToken();
   if (!apiBase || !sessionToken) return;
   void fetch(`${apiBase}/api/logout`, {
@@ -2432,6 +2663,12 @@ function logoutServerSession() {
 async function init() {
   initCatalogControls();
   bindEvents();
+  try {
+    // Com vários servidores de login, escolhe o de menor ping (/health) antes de tudo.
+    await selectAuthServer();
+  } catch (_err) {
+    /* usa o fallback: primeiro servidor configurado */
+  }
   renderBotCommands();
   renderAuthMode();
   try {

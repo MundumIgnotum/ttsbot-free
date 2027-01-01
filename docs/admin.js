@@ -1215,10 +1215,32 @@
   }
 
   /* ------------------------------------------- servidor de login (opcional) */
+  // Usa o servidor escolhido por app.js (menor ping entre apiBases); se app.js
+  // não tiver carregado, cai no apiBase/apiBases de docs/auth-config.js.
   function authApiBase() {
+    const shared = window.LEGERE_AUTH_SERVERS;
+    if (shared && typeof shared.current === "function") {
+      try {
+        const active = shared.current();
+        if (typeof active === "string" && active) return active;
+      } catch (_err) {
+        /* usa o fallback abaixo */
+      }
+    }
     const cfg = window.LEGERE_AUTH_CONFIG;
-    const raw = cfg && typeof cfg.apiBase === "string" ? cfg.apiBase.trim() : "";
-    return /^https?:\/\/[^\s]+$/i.test(raw) ? raw.replace(/\/+$/, "") : "";
+    const normalize = (raw) => {
+      const value = typeof raw === "string" ? raw.trim() : "";
+      return /^https?:\/\/[^\s]+$/i.test(value) ? value.replace(/\/+$/, "") : "";
+    };
+    const primary = normalize(cfg && cfg.apiBase);
+    if (primary) return primary;
+    if (cfg && Array.isArray(cfg.apiBases)) {
+      for (const item of cfg.apiBases) {
+        const base = normalize(item);
+        if (base) return base;
+      }
+    }
+    return "";
   }
 
   async function fetchWithTimeout(url, options, timeoutMs) {

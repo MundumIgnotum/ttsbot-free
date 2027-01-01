@@ -158,7 +158,7 @@ Arquivos do site:
 | `docs/index.html` | Página única com portão de demonstração, login OAuth2, perfil mínimo + `verify_key` + primeiros passos + códigos do bot + configurador, login admin e painel admin. |
 | `docs/style.css` | Estilos (tema escuro, abas, colunas de utilizadores/servidores, chips de permissões, código de verificação, comandos do bot, formulário do configurador, histórico de logins e detalhes do admin). |
 | `docs/app.js` | OAuth2 com PKCE (modo estático) ou redirecionamento para o servidor de login, chamadas à API do Discord, registro das permissões aceitas e dados detalhados do perfil (para o admin), `verify_key` estável, convite do bot com servidor escolhido, configurador do bot e preferências locais. |
-| `docs/auth-config.js` | Configuração do servidor de login opcional: `apiBase` vazio (`""`) = modo estático; preenchido = usa `auth-server/`. Nunca coloque Client Secret aqui. |
+| `docs/auth-config.js` | Configuração do servidor de login opcional: `apiBase` vazio (`""`) e sem `apiBases` = modo estático; `apiBase` e/ou `apiBases` (lista de URLs) = usa `auth-server/`. Com 2+ servidores, o site testa `GET /health` em todos e escolhe o de menor ping (`healthPath` e `pingTimeoutMs` opcionais). Nunca coloque Client Secret aqui. |
 | `docs/voices-data.js` | Catálogo estático gerado por `scripts/build_site_catalog.py` (modos, limites, 309 vozes Edge, idiomas gTTS, vozes eSpeak e idiomas de tradução). Não edite à mão; o site carrega antes de `app.js`. |
 | `docs/admin.js` | Login admin com PBKDF2-SHA256 + AES-256-GCM (WebCrypto), painel por permissão, aba **logins** (histórico), bloco “Dados completos do perfil (admin)”, carregamento automático dos registros do servidor de login (`/api/admin/login` + `/api/admin/records`) e status/botão **Sincronizar GitHub** (`POST /api/admin/sync`). |
 | `docs/admin-config.js` | Gerado por `scripts/build_admin_data.mjs`: sal, iterações e verificador PBKDF2 (sem usuário/senha em texto claro). |
@@ -167,7 +167,7 @@ Arquivos do site:
 
 ### Fluxo do utilizador (login e “Adicionar o Legere Bot”)
 
-O site tem **dois modos** (controlados por `docs/auth-config.js`):
+O site tem **dois modos** (controlados por `docs/auth-config.js`); o modo servidor de login aceita **um ou vários servidores**:
 
 - **Modo estático (padrão, `apiBase: ""`):** o login usa **authorization code + PKCE (S256)** direto no navegador, sem
   Client Secret; os registros (login, servidores, autorizações, `verify_key`) ficam apenas no `localStorage` deste navegador.
@@ -177,6 +177,12 @@ O site tem **dois modos** (controlados por `docs/auth-config.js`):
   `?auth=ok&handoff=...` (código de uso único, 2 min). O site troca o handoff em `POST /api/handoff` por uma sessão de 12h
   (guardada em `sessionStorage`), carrega o perfil em `GET /api/me` e o painel admin carrega tudo automaticamente. Nenhum
   token do Discord ou Client Secret é gravado no banco nem devolvido ao site.
+- **Vários servidores de login (`apiBases` com 2+ URLs):** o site testa `GET <servidor>/health` em todos ao mesmo tempo
+  e usa o que responder mais rápido (menor ping). Se todos falharem, usa o servidor guardado (se ainda estiver na lista)
+  ou o primeiro (`apiBase`/primeiro de `apiBases`). O escolhido fica em `sessionStorage` (`ttsbot.auth_server`) e é
+  mantido no retorno do OAuth (`?auth=ok&handoff=...`) e enquanto houver sessão ativa; o `admin.js` usa o mesmo servidor.
+  Com um único servidor configurado não há teste de ping (comportamento igual ao anterior). Opcionais: `healthPath`
+  (padrão `/health`) e `pingTimeoutMs` (padrão `2500`).
 
 Passos:
 
@@ -447,7 +453,11 @@ perfil e `verify_key`), use a pasta [`auth-server/`](auth-server/README.md):
   `https://SEU_BACKEND/oauth/callback` em **OAuth2 → Redirects**, copie `.env.example` para `.env`/variáveis do host
   (`DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `ALLOWED_ORIGINS`,
   `DB_PATH`, `PORT`/`SERVER_PORT`, e opcionalmente `BOT_SYNC_SECRET`) e coloque a URL pública em `docs/auth-config.js`
-  (`apiBase`, sem barra no final). Para voltar ao modo estático, deixe `apiBase: ""`.
+  (`apiBase`, sem barra no final). Para usar **vários servidores de login**, liste as URLs em `apiBases` (ex.:
+  `apiBases: ["https://auth1.exemplo.com", "https://auth2.exemplo.com"]`): o site testa `GET /health` em cada um,
+  escolhe o de menor ping e mantém o escolhido no retorno do OAuth. Cada servidor precisa da origem do site em
+  `PUBLIC_SITE_URL`/`ALLOWED_ORIGINS` (para o ping e a API passarem no CORS) e do respetivo `/oauth/callback` cadastrado
+  no Discord. Para voltar ao modo estático, deixe `apiBase: ""` e não defina `apiBases`.
 - **Preferências de voz pelo site (bot → auth-server):** cada utilizador logado pode usar **Aplicar pelo site**; o `auth-server/`
   guarda as preferências no banco JSON (`preferences[userId]` + `meta.prefsRevision`) e o bot as busca a cada
   `AUTH_SYNC_INTERVAL_SECONDS` (padrão 20 s) com `AUTH_SERVER_URL` + `BOT_SYNC_SECRET` (o mesmo `BOT_SYNC_SECRET` do servidor).
@@ -715,7 +725,7 @@ D:\BOT
 │  ├─ data/edge_voices.json    # catálogo embutido de vozes Edge
 │  ├─ profiles.py              # modo/voz/velocidade efetivos
 │  ├─ pipeline.py              # decide se a mensagem vira TTS e enfileira
-│  ├─ player.py                # fila e reprodução por servidor
+│  ├─ player.py                # fila, prefetch na RAM e reprodução por servidor
 │  ├─ tts/
 │  │  ├─ engines.py            # síntese Edge/gTTS/eSpeak + cache
 │  │  └─ translate.py          # tradução gratuita

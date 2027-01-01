@@ -165,7 +165,34 @@ Publique o site (commit + push em `main:/docs`). Pronto:
   servidor (logins, servidores, autorizações, `verify_key`), além do blob
   criptografado e dos registros locais do navegador.
 
-Para voltar ao modo estático (somente navegador), deixe `apiBase: ""`.
+### Vários servidores de login (menor ping automático)
+
+Se tiver mais de um `auth-server` publicado, liste as URLs em `apiBases`:
+
+```js
+window.LEGERE_AUTH_CONFIG = Object.freeze({
+  apiBase: "https://legere-auth.exemplo.com",
+  apiBases: [
+    "https://legere-auth.exemplo.com",
+    "https://legere-auth2.exemplo.com"
+  ],
+  // opcionais: healthPath: "/health" (padrão) e pingTimeoutMs: 2500 (padrão)
+});
+```
+
+- Com **2 ou mais** URLs, o site faz `GET <servidor>/health` em todos ao mesmo tempo e usa o que
+  responder mais rápido (menor ping). Se todos falharem ou passarem do `pingTimeoutMs`, usa o
+  `apiBase`/primeiro da lista (ou o último servidor usado nesta sessão, se ainda estiver na lista).
+- Com **uma única** URL não há teste de ping: o site usa-a direto (igual ao modo de um servidor).
+- O servidor escolhido fica em `sessionStorage` (`ttsbot.auth_server`) e é mantido no retorno do
+  OAuth (`?auth=ok&handoff=...`) e enquanto houver sessão ativa, para o login e o painel admin
+  (`docs/admin.js`) continuarem sempre no mesmo servidor.
+- Cada servidor precisa da origem do site em `PUBLIC_SITE_URL`/`ALLOWED_ORIGINS` (senão o `/health`
+  e a API são bloqueados pelo CORS) e do respetivo `https://SEU_SUBDOMINIO/oauth/callback`
+  cadastrado nos Redirects do Discord e em `DISCORD_REDIRECT_URI`. Cada servidor tem o seu próprio
+  banco (`store.json`), então os registos de login ficam no servidor que atendeu aquele login.
+
+Para voltar ao modo estático (somente navegador), deixe `apiBase: ""` e não defina `apiBases`.
 
 ## 5. GitHub sync: servidor → blob criptografado no repositório
 
