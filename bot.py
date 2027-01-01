@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import sys
 
-from ttsbot.bot_core import TTSBot
 from ttsbot.config import Config
 
 
@@ -24,6 +23,8 @@ def main() -> int:
 
     if config.is_worker:
         # Servidor do bot (pool de TTS): nao conecta no Discord, so gera audio.
+        # Import tardio de proposito: o worker nao carrega discord.py/PyNaCl,
+        # o que economiza RAM em planos pequenos (256/315 MB).
         from ttsbot.worker_server import run_worker
 
         return run_worker(config)
@@ -33,6 +34,8 @@ def main() -> int:
             "DISCORD_TOKEN is missing. Copy .env.example to .env and fill in your bot token."
         )
         return 1
+
+    from ttsbot.bot_core import TTSBot
 
     bot = TTSBot(config)
     try:
