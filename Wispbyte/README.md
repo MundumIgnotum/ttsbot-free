@@ -122,15 +122,22 @@ Cada mensagem lida em canal de voz gera uma linha de tempos no console:
 TTS timings in guild 123456: queue=0ms translate=0ms synth=1450ms (generated) play=210ms total=1660ms
 ```
 
-- `queue`: tempo entre a mensagem entrar na fila e começar a ser processada (inclui esperar o áudio anterior terminar e a síntese dele).
+- `queue`: tempo entre a mensagem entrar na fila e o bot começar a preparar (traduzir + sintetizar) essa mensagem.
 - `translate`: tradução, quando `/set translation` está ligado.
 - `synth`: síntese. `(generated)` é rede (Edge/gTTS) + FFmpeg; `(cache)` é áudio repetido com a mesma voz/velocidade/texto, sem rede.
 - `play`: criação do processo FFmpeg que decodifica o MP3 para o Discord (depende da CPU).
-- `total`: soma até o bot começar a enviar o áudio; o atraso percebido inclui ainda o buffer de voz do Discord (tipicamente ~0,2–0,5 s).
+- `total`: trabalho desta mensagem até o bot começar a enviar o áudio (`translate + synth + play`); o atraso percebido inclui ainda o buffer de voz do Discord (tipicamente ~0,2–0,5 s).
+
+O bot faz **prefetch**: enquanto a mensagem atual toca, as próximas da fila já são traduzidas e
+sintetizadas e o áudio fica guardado temporariamente na **RAM** (até 2 mensagens prontas além da
+que está tocando). Quando a atual termina, a seguinte começa sem esperar de novo pela síntese.
+Cada áudio em memória tem limite de 4 MB; acima disso o bot toca direto do arquivo de cache em
+disco. Em rajadas longas (mais de 3 mensagens seguidas) as restantes continuam na fila e vão
+sendo preparadas conforme as vagas do buffer abrem.
 
 Como interpretar:
 
-- **`queue` alto:** a fila está acumulada (mensagens anteriores ainda tocando). O bot sintetiza uma mensagem por vez, só depois que a anterior termina.
+- **`queue` alto:** a fila está acumulada além do buffer de prefetch (mais mensagens seguidas do que as ~2 já preparadas), então essa mensagem esperou na fila. A síntese de cada mensagem ainda leva o tempo dela; o prefetch só evita a espera entre uma e outra enquanto houver vaga.
 - **`synth` alto com `(generated)` e `play` baixo:** o tempo está na rede/TTS (Microsoft Edge ou Google). Compare `edge` e `gtts` e teste textos curtos.
 - **`synth` baixo com `(cache)` e `play` alto:** o gargalo é CPU/FFmpeg do Wispbyte (a mensagem repetida não tem rede, mas ainda abre o FFmpeg para tocar).
 - **Tudo baixo e ainda há atraso:** sobra o transporte de voz do Discord (UDP/jitter buffer e conexão do servidor). Use `/ping` para ver o tempo de ida e volta HTTP do bot ao Discord; se `/ping` também estiver alto, é a rede/host do Wispbyte.

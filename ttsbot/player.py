@@ -1,12 +1,24 @@
-"""Per guild voice queue and playback worker."""
+"""Per guild voice queue, RAM prefetch and playback worker.
+
+Cada guild tem dois estágios ligados por um pequeno buffer na RAM:
+
+1. ``_prefetcher`` tira mensagens da fila e já faz tradução + síntese (Edge/gTTS/
+   espeak), guardando o áudio em memória (até ``PREFETCH_MAX_AUDIO_BYTES``) ou,
+   se for maior, o caminho do arquivo de cache.
+2. ``_worker`` toca os áudios prontos em ordem. Enquanto a mensagem atual está no
+   ar, as próximas (até ``PREFETCH_AHEAD``) já ficam prontas no buffer ``_ready``,
+   então quando uma termina a seguinte começa sem esperar de novo pela síntese.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -20,6 +32,11 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 ANNOUNCE_WINDOW_SECONDS = 60.0
+# Quantas mensagens seguintes ficam já sintetizadas na RAM à espera de tocar
+# (além da que está a tocar). 2 cobre rajadas curtas sem gastar muita memória.
+PREFETCH_AHEAD = 2
+# Áudio maior que isto não é copiado para a RAM: toca direto do cache em disco.
+PREFETCH_MAX_AUDIO_BYTES = 4 * 1024 * 1024
 
 
 @dataclass
@@ -38,6 +55,20 @@ class TTSRequest:
     enqueued_at: float = 0.0
 
 
+@dataclass
+class _PreparedAudio:
+    """Áudio pronto para tocar (guardado na RAM ou no cache em disco)."""
+
+    request: TTSRequest
+    path: Path
+    audio: bytes | None
+    generation: int
+    queue_ms: float
+    translate_ms: float
+    synth_ms: float
+    cache_hit: bool
+
+
 class GuildPlayer:
     """Owns the TTS queue of one guild and plays generated audio sequentially."""
 
@@ -46,12 +77,22 @@ class GuildPlayer:
         self.guild = guild
         self.vc = vc
         self.queue: asyncio.Queue[TTSRequest | None] = asyncio.Queue()
+        self._ready: asyncio.Queue[_PreparedAudio | None] = asyncio.Queue(
+            maxsize=PREFETCH_AHEAD
+        )
+        # Sinaliza que há vaga em ``_ready`` para o prefetcher preparar mais uma.
+        self._space = asyncio.Event()
+        self._space.set()
         self.current: TTSRequest | None = None
         self.last_announced: int | None = None
         self.announce_time: float = 0.0
         self._generation = 0
         self._closed = False
+        # Mensagens à espera de tocar (na fila + em preparação + prontas na RAM).
+        self._waiting = 0
+        self._inflight: asyncio.Task[_PreparedAudio | None] | None = None
         self._task: asyncio.Task[None] = asyncio.create_task(self._worker())
+        self._prefetcher: asyncio.Task[None] = asyncio.create_task(self._prefetch_loop())
 
     # ------------------------------------------------------------- queue API
     @property
@@ -59,17 +100,18 @@ class GuildPlayer:
         return self._closed
 
     def pending(self) -> int:
-        return self.queue.qsize()
+        return self._waiting
 
     def is_full(self, limit: int) -> bool:
         """``limit`` is the max amount of *waiting* messages, 0 = unlimited."""
-        return limit > 0 and self.queue.qsize() >= limit
+        return limit > 0 and self._waiting >= limit
 
     def enqueue(self, request: TTSRequest) -> bool:
         if self._closed:
             return False
         if not request.enqueued_at:
             request.enqueued_at = time.monotonic()
+        self._waiting += 1
         self.queue.put_nowait(request)
         return True
 
@@ -84,34 +126,71 @@ class GuildPlayer:
         self.last_announced = author_id
         return True
 
-    def clear(self) -> None:
-        self._generation += 1
+    @staticmethod
+    def _drain(queue: asyncio.Queue[Any]) -> None:
         while True:
             try:
-                self.queue.get_nowait()
+                queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
+
+    def clear(self) -> None:
+        self._generation += 1
+        self._waiting = 0
+        self._drain(self.queue)
+        self._drain(self._ready)
+        inflight = self._inflight
+        if inflight is not None and not inflight.done():
+            inflight.cancel()
+        self._space.set()
         with contextlib.suppress(Exception):
             if self.vc.is_playing() or self.vc.is_paused():
                 self.vc.stop()
 
-    # ---------------------------------------------------------------- worker
-    async def _worker(self) -> None:
+    # ------------------------------------------------------------- prefetcher
+    async def _prefetch_loop(self) -> None:
+        """Prepare messages ahead (translate + synth + RAM) while audio plays."""
         while True:
-            request = await self.queue.get()
-            if request is None:
-                break
+            # Só prepara a próxima quando o buffer de áudios prontos tem vaga; o
+            # worker libera a vaga ao começar a tocar (e clear()/close() acordam).
+            await self._space.wait()
             if self._closed:
                 break
+            request = await self.queue.get()
+            if request is None or self._closed:
+                break
+            generation = self._generation
+            task = asyncio.create_task(self._prepare(request, generation))
+            self._inflight = task
             try:
-                await self._play(request)
+                prepared = await task
             except asyncio.CancelledError:
-                raise
+                if self._closed:
+                    raise
+                # clear() cancelou a preparação desta mensagem; segue para a próxima.
+                continue
             except Exception:
-                log.exception("Unexpected error while playing TTS in guild %s", self.guild.id)
+                log.exception(
+                    "Unexpected error while preparing TTS in guild %s", self.guild.id
+                )
+                prepared = None
+            finally:
+                if self._inflight is task:
+                    self._inflight = None
 
-    async def _play(self, request: TTSRequest) -> None:
-        generation = self._generation
+            if prepared is None:
+                if generation == self._generation:
+                    self._waiting = max(0, self._waiting - 1)
+                continue
+            if self._closed or generation != self._generation:
+                continue
+            self._ready.put_nowait(prepared)
+            if self._ready.full():
+                self._space.clear()
+
+    async def _prepare(
+        self, request: TTSRequest, generation: int
+    ) -> _PreparedAudio | None:
         started = time.perf_counter()
         queue_wait_ms = (
             max(0.0, started - request.enqueued_at) * 1000.0 if request.enqueued_at else 0.0
@@ -127,6 +206,8 @@ class GuildPlayer:
                 )
                 if translated:
                     text = translated
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 log.warning("Translation failed in guild %s: %s", self.guild.id, exc)
             translate_ms = (time.perf_counter() - translate_started) * 1000.0
@@ -147,6 +228,8 @@ class GuildPlayer:
         synth_started = time.perf_counter()
         try:
             path = await self.bot.synth.synthesize(synth_request)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             log.warning(
                 "TTS synthesis failed in guild %s (mode=%s voice=%s): %s",
@@ -155,9 +238,58 @@ class GuildPlayer:
                 request.voice,
                 exc,
             )
-            return
+            return None
         synth_ms = (time.perf_counter() - synth_started) * 1000.0
 
+        if generation != self._generation or self._closed:
+            return None
+
+        # Guarda o áudio na RAM (buffer de prefetch); arquivos muito grandes ficam
+        # só no cache em disco para não estourar a memória do servidor.
+        audio: bytes | None = None
+        try:
+            size = path.stat().st_size
+            if 0 < size <= PREFETCH_MAX_AUDIO_BYTES:
+                audio = await asyncio.to_thread(path.read_bytes)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            audio = None
+
+        return _PreparedAudio(
+            request=request,
+            path=path,
+            audio=audio,
+            generation=generation,
+            queue_ms=queue_wait_ms,
+            translate_ms=translate_ms,
+            synth_ms=synth_ms,
+            cache_hit=cache_hit,
+        )
+
+    # ---------------------------------------------------------------- worker
+    async def _worker(self) -> None:
+        while True:
+            prepared = await self._ready.get()
+            if prepared is None:
+                break
+            if self._closed:
+                break
+            if prepared.generation != self._generation:
+                self._space.set()
+                continue
+            self._waiting = max(0, self._waiting - 1)
+            self._space.set()
+            try:
+                await self._play(prepared)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Unexpected error while playing TTS in guild %s", self.guild.id)
+
+    async def _play(self, prepared: _PreparedAudio) -> None:
+        request = prepared.request
+        generation = prepared.generation
         if generation != self._generation or self._closed:
             return
         if not self.vc.is_connected():
@@ -177,11 +309,19 @@ class GuildPlayer:
 
         play_started = time.perf_counter()
         try:
-            source = discord.FFmpegPCMAudio(
-                str(path),
-                executable=self.bot.config.ffmpeg_path,
-                options=" ".join(options) if options else None,
-            )
+            if prepared.audio is not None:
+                source = discord.FFmpegPCMAudio(
+                    io.BytesIO(prepared.audio),
+                    pipe=True,
+                    executable=self.bot.config.ffmpeg_path,
+                    options=" ".join(options) if options else None,
+                )
+            else:
+                source = discord.FFmpegPCMAudio(
+                    str(prepared.path),
+                    executable=self.bot.config.ffmpeg_path,
+                    options=" ".join(options) if options else None,
+                )
         except Exception as exc:
             log.warning("Could not create audio source in guild %s: %s", self.guild.id, exc)
             return
@@ -196,17 +336,20 @@ class GuildPlayer:
             self.current = None
             return
         play_ms = (time.perf_counter() - play_started) * 1000.0
-        total_ms = (time.perf_counter() - started) * 1000.0
-        # Diagnóstico de atraso: queue = espera na fila; translate/synth = rede/CPU de
-        # síntese (cache = arquivo reaproveitado, sem rede); play = criar/abrir o FFmpeg.
+        # Tempo de trabalho (tradução + síntese + abrir o FFmpeg) desta mensagem; a
+        # síntese das próximas já acontece em paralelo enquanto esta toca.
+        total_ms = prepared.translate_ms + prepared.synth_ms + play_ms
+        # Diagnóstico de atraso: queue = espera até começar a preparar; translate/synth =
+        # rede/CPU de síntese (cache = arquivo reaproveitado, sem rede); play = criar/abrir
+        # o FFmpeg; total = translate + synth + play.
         log.info(
             "TTS timings in guild %s: queue=%.0fms translate=%.0fms synth=%.0fms (%s) "
             "play=%.0fms total=%.0fms",
             self.guild.id,
-            queue_wait_ms,
-            translate_ms,
-            synth_ms,
-            "cache" if cache_hit else "generated",
+            prepared.queue_ms,
+            prepared.translate_ms,
+            prepared.synth_ms,
+            "cache" if prepared.cache_hit else "generated",
             play_ms,
             total_ms,
         )
@@ -222,18 +365,23 @@ class GuildPlayer:
             return
         self._closed = True
         self._generation += 1
-        while True:
-            try:
-                self.queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
+        self._waiting = 0
+        self._drain(self.queue)
+        self._drain(self._ready)
+        inflight = self._inflight
+        if inflight is not None and not inflight.done():
+            inflight.cancel()
+        self._space.set()
         with contextlib.suppress(Exception):
             self.queue.put_nowait(None)
         with contextlib.suppress(Exception):
+            self._ready.put_nowait(None)
+        with contextlib.suppress(Exception):
             self.vc.stop()
 
-        task = self._task
-        if task is not None and not task.done():
+        for task in (self._task, self._prefetcher):
+            if task is None or task.done():
+                continue
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
             except asyncio.TimeoutError:
