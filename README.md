@@ -121,6 +121,7 @@ que esse arquivo não é lido (ele só é usado por `Wispbyte/bot.py`).
 | `DEV_GUILD_ID` | vazio | ID de um servidor de testes: comandos slash são sincronizados nele (instantâneo). |
 | `FFMPEG_PATH` | `ffmpeg` | Caminho do executável do FFmpeg. |
 | `ESPEAK_PATH` | vazio | Caminho do `espeak-ng` (se vazio, procura no `PATH`). |
+| `OPUS_PATH` | vazio | Opcional — caminho de uma `libopus` específica para a voz do Discord. Se vazio, o bot usa a biblioteca do sistema e, em Linux x86_64, recorre à cópia embutida em `ttsbot/libs/linux-x86_64-musl/libopus.so.0` (para containers mínimos/Alpine sem o pacote `opus`). |
 | `DATA_DIR` | `data` | Pasta de dados: banco SQLite, cache de áudio e temporários. |
 | `CACHE_MAX_MB` | `256` | Tamanho máximo do cache de áudio em MB (mínimo 16). |
 | `SUPPORT_SERVER_INVITE` | vazio | Convite do servidor de suporte exibido em rodapés. |
@@ -800,6 +801,11 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
   reduza `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` se isso importar.
 - **TTS:** o nó que está hospedando o bot sintetiza localmente e usa os outros nós como workers (ping, menor ping e
   failover das seções 3 e 4). O `/setserverviaping` no líder mostra os outros nós (o próprio nó não aparece).
+- **Voz nos nós:** o nó que hospeda o bot precisa de uma `libopus` para tocar áudio no Discord. Em Linux x86_64
+  (inclusive Alpine/musl) o bot usa a cópia embutida em `ttsbot/libs/linux-x86_64-musl/libopus.so.0` quando não há
+  `libopus` no sistema; em imagens glibc instale o pacote (`apt install libopus0`) ou defina `OPUS_PATH`. O log de
+  inicialização mostra `Loaded libopus from ...` ou um aviso `Could not load libopus (OpusNotLoaded)` com os caminhos
+  tentados. Seguidores e workers de TTS não precisam dela.
 - **Endpoints internos** (todos exigem `X-Bot-Server-Secret`): além de `GET /health` e `POST /synth`, cada nó expõe
   `GET /peer/status`, `POST /peer/lease`, `POST /peer/vote` e `POST /peer/snapshot`. Para conferir um nó:
   `GET https://<url-do-no>/peer/status` com o cabeçalho `X-Bot-Server-Secret` → mostra `role`

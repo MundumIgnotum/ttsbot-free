@@ -16,6 +16,7 @@ from .catalog import Catalog
 from .config import Config
 from .constants import BAN_MESSAGE, RED
 from .database import Database
+from .opus_support import ensure_opus_loaded
 from .player import PlayerManager
 from .prefs_sync import PreferencesSync
 from .server_pool import ServerPool
@@ -210,6 +211,7 @@ class TTSBot(commands.Bot):
 
     # ---------------------------------------------------------------- lifecycle
     async def setup_hook(self) -> None:
+        ensure_opus_loaded()
         self.config.ensure_dirs()
         self.synth.cleanup_tmp()
         await self.db.connect()

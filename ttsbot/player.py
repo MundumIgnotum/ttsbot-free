@@ -39,6 +39,17 @@ PREFETCH_AHEAD = 2
 PREFETCH_MAX_AUDIO_BYTES = 4 * 1024 * 1024
 
 
+def _playback_error_detail(exc: BaseException) -> str:
+    """Detalhe legivel do erro de reproducao (OpusNotLoaded vem sem mensagem)."""
+    detail = str(exc).strip() or type(exc).__name__
+    if type(exc).__name__ == "OpusNotLoaded":
+        detail += (
+            " (libopus not loaded; install the opus package or set OPUS_PATH; "
+            "see the earlier 'Could not load libopus' log line)"
+        )
+    return detail
+
+
 @dataclass
 class TTSRequest:
     message_id: int
@@ -312,7 +323,11 @@ class GuildPlayer:
 
         def after(error: Exception | None) -> None:
             if error is not None:
-                log.warning("Voice playback error in guild %s: %s", self.guild.id, error)
+                log.warning(
+                    "Voice playback error in guild %s: %s",
+                    self.guild.id,
+                    _playback_error_detail(error),
+                )
             loop.call_soon_threadsafe(done.set)
 
         play_started = time.perf_counter()
@@ -331,14 +346,22 @@ class GuildPlayer:
                     options=" ".join(options) if options else None,
                 )
         except Exception as exc:
-            log.warning("Could not create audio source in guild %s: %s", self.guild.id, exc)
+            log.warning(
+                "Could not create audio source in guild %s: %s",
+                self.guild.id,
+                _playback_error_detail(exc),
+            )
             return
 
         self.current = request
         try:
             self.vc.play(source, after=after)
         except Exception as exc:
-            log.warning("Could not start playback in guild %s: %s", self.guild.id, exc)
+            log.warning(
+                "Could not start playback in guild %s: %s",
+                self.guild.id,
+                _playback_error_detail(exc),
+            )
             with contextlib.suppress(Exception):
                 source.cleanup()
             self.current = None

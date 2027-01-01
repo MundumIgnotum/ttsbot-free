@@ -73,6 +73,7 @@ Variáveis mais importantes:
 | `DISCORD_TOKEN` | token do Developer Portal | Obrigatório. Se o token já foi exposto em chat/log, faça **Reset Token** antes. |
 | `FFMPEG_PATH` | vazio | Vazio (ou `ffmpeg`) faz o `Wispbyte/bot.py` achar o binário do `imageio-ffmpeg`. Só preencha para usar outro binário. |
 | `ESPEAK_PATH` | vazio | O `espeak-ng` não existe na imagem do Wispbyte; o modo `espeak` fica indisponível. |
+| `OPUS_PATH` | vazio | Opcional. Se vazio, o bot usa a `libopus` do sistema e, em Linux x86_64, a cópia embutida em `ttsbot/libs/linux-x86_64-musl/libopus.so.0`. Só preencha para apontar outra biblioteca. |
 | `DATA_DIR` | `Wispbyte/data` | SQLite, cache e temporários. Se ficar vazio, o ponto de entrada usa `Wispbyte/data`. |
 | `CACHE_MAX_MB` | `64` | O padrão é 256 MB; no plano grátis (1 GB de disco) 64 MB é mais seguro. |
 | `BOT_NAME` | `Legere Bot` | Opcional. |
@@ -268,6 +269,7 @@ Como interpretar:
 | `No module named 'discord'` / `'imageio_ffmpeg'` | O requirements do Wispbyte não foi instalado. | Confirme `REQUIREMENTS_FILE=Wispbyte/requirements.txt` e reinicie com o comando padrão do Wispbyte. |
 | Bot inicia mas fica mudo / `could not start ffmpeg` | `FFMPEG_PATH` aponta para um caminho inválido ou o `imageio-ffmpeg` não instalou. | Deixe `FFMPEG_PATH` vazio e confira no console a linha `[wispbyte] FFmpeg: ...`. Não instale o pacote pip chamado `ffmpeg` (ele não traz o binário). |
 | Entra na call, o FFmpeg termina com código 0, mas ninguém ouve | `davey 0.2.x` é incompatível com o `discord.py 2.7.1` (transição de chaves DAVE). | Já fixado em `Wispbyte/requirements.txt` (`davey>=0.1.7,<0.2`). Faça Pull e reinicie; o pip troca para `davey 0.1.7`. |
+| `Could not start playback ... OpusNotLoaded` / `Could not load libopus` | O container não tem `libopus` e o bot não conseguiu carregar a cópia embutida. | Em Linux x86_64 normalmente basta atualizar o repositório (a `libopus` musl vai embutida em `ttsbot/libs/linux-x86_64-musl/libopus.so.0`); se o erro persistir, instale o pacote `opus`/`libopus0` ou aponte `OPUS_PATH` para a biblioteca. |
 | `No space left on device` | Disco de 1 GB cheio (dependências + FFmpeg + cache). | Reduza `CACHE_MAX_MB` (ex.: `32`), limpe `Wispbyte/data/cache` e reinstale. |
 | `PrivilegedIntentsRequired` | Message Content Intent desativada no Developer Portal. | Ative a intent em **Bot → Privileged Gateway Intents** e reinicie. |
 | `espeak` indisponível | Esperado no Wispbyte. | Use `edge` ou `gtts` nas configurações de voz. |
