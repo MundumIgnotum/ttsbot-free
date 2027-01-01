@@ -126,6 +126,7 @@ Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (es
 | `BOT_CLUSTER_HEARTBEAT_SECONDS` | `2` | Opcional (cluster) — intervalo do batimento cardíaco do líder (0,5 a 30 s). |
 | `BOT_CLUSTER_LEASE_SECONDS` | `6` | Opcional (cluster) — validade do líder sem batimento; se vencer, ele se desliga e outro nó é eleito (3 a 120 s, sempre pelo menos 3× o batimento). |
 | `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` | `5` | Opcional (cluster) — intervalo mínimo entre snapshots do SQLite enviados aos seguidores (2 a 300 s). |
+| `BOT_CLUSTER_SOLO_FALLBACK` | `1` | Opcional (cluster) — `1` (padrão): se nenhum outro nó de `BOT_SERVERS` responder por 2,5× `BOT_CLUSTER_LEASE_SECONDS` (≈ 15 s no padrão), o nó sozinho assume e hospeda o bot, voltando à votação normal quando outro nó responder; `0` exige maioria sempre (o bot fica offline enquanto não houver quórum). |
 | `BOT_SERVER_HOST` | `0.0.0.0` | Opcional (worker) — endereço HTTP de escuta. |
 | `BOT_SERVER_PORT` | `8080` | Opcional (worker) — porta HTTP. Se vazio, usa `SERVER_PORT`, depois `PORT` e por fim `8080`. |
 | `BOT_SERVER_CONCURRENCY` | `2` | Opcional (worker) — sínteses simultâneas por worker (1 a 16). |
@@ -749,6 +750,7 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
 # BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30: intervalo do batimento cardíaco do líder
 # BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120: validade do líder sem batimento (fica sempre >= 3x o batimento)
 # BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300: intervalo dos snapshots do SQLite
+# BOT_CLUSTER_SOLO_FALLBACK=1               # 1 = sozinho por 2,5x o aluguel (~15 s) o no hospeda o bot; 0 = exige maioria sempre
 # BOT_SETTINGS_SYNC_INTERVAL_SECONDS=20     # 5 a 3600: troca das configuracoes salvas com os outros nos
 ```
 
@@ -756,8 +758,17 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
 - **`BOT_SERVERS`** lista **todos** os nós do cluster, inclusive o próprio; cada URL precisa ser alcançável pelos
   outros nós (HTTPS recomendado; use `http://` explícito quando for HTTP puro, como no NexCloud).
 - **Quórum:** o líder precisa da maioria dos nós (`N // 2 + 1`): com **3 nós**, 2 confirmam o líder e o bot continua
-  no ar se **1** nó cair. Com 2 nós, os dois precisam estar no ar (se um cair, o outro fica em minoria e o bot fica
-  offline até o segundo voltar) — por isso use **pelo menos 3 nós** para sobreviver a uma queda.
+  no ar se **1** nó cair. Com 2 nós, os dois precisam estar no ar para eleger normalmente; se um cair, o outro só
+  assume pelo fallback solo (abaixo) depois da carência — por isso use **pelo menos 3 nós** para sobreviver a uma
+  queda sem depender dele.
+- **Fallback solo (um nó só):** se **nenhum** outro nó de `BOT_SERVERS` responder por `2,5 ×
+  BOT_CLUSTER_LEASE_SECONDS` (≈ 15 s com o padrão de 6 s), o nó sozinho se declara líder solo e hospeda o bot, em
+  vez de ficar repetindo eleições perdidas (`did not win the election ... (1/2 votes)`). Enquanto estiver sozinho
+  ele renova o próprio aluguel; quando qualquer outro nó voltar a responder, confirma o quórum e sai do modo solo
+  automaticamente (o nó que volta entra como seguidor e recebe os snapshots). Se um nó ficar isolado por uma
+  partição de rede por mais que a carência, ele também assume — nesse caso podem existir dois bots conectados até a
+  rede voltar; quando voltar, vale o termo mais alto e só um continua. Para nunca arriscar isso, use
+  `BOT_CLUSTER_SOLO_FALLBACK=0`: aí o bot só roda com maioria e fica offline enquanto não houver quórum.
 - **Quem pode hospedar o bot:** em cada nó que pode virar líder é preciso ter `DISCORD_TOKEN` e o restante do `.env`
   (as mesmas configurações do bot: `AUTH_SERVER_URL`, `BOT_SYNC_SECRET`, etc.), porque qualquer um deles pode
   assumir. Em nós mais fracos (pouca RAM), use `BOT_CLUSTER_CAN_LEAD=0` e dispense `DISCORD_TOKEN`: esse nó só vota,
@@ -766,7 +777,8 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
   `X-Bot-Server-Secret`; só o líder confirmado no quórum conecta o bot no Discord (os seguidores **não** carregam
   `discord.py`, então ficam leves). Sem votos suficientes o líder **se desliga sozinho** (não existe "bot duplicado"
   durante a troca) e os seguidores elegem outro em cerca de `BOT_CLUSTER_LEASE_SECONDS` + alguns décimos de segundo
-  (padrão ~6–8 s).
+  (padrão ~6–8 s); se nenhum outro nó responder por mais que a carência, ele volta a assumir sozinho pelo fallback
+  solo.
 - **Banco replicado:** o líder envia snapshots consistentes do SQLite (`DATA_DIR/ttsbot.db`) aos seguidores quando o
   banco muda e ao assumir um novo mandato; quem ganhar a eleição restaura o snapshot mais novo **antes** de conectar
   o bot. Alterações feitas nos últimos segundos antes de uma queda brusca (entre dois snapshots) podem se perder;
@@ -776,7 +788,8 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
 - **Endpoints internos** (todos exigem `X-Bot-Server-Secret`): além de `GET /health` e `POST /synth`, cada nó expõe
   `GET /peer/status`, `POST /peer/lease`, `POST /peer/vote` e `POST /peer/snapshot`. Para conferir um nó:
   `GET https://<url-do-no>/peer/status` com o cabeçalho `X-Bot-Server-Secret` → mostra `role`
-  (`follower`/`candidate`/`leader`), `term`, `leader`, `active_leader`, `quorum`, `snapshot` e `bot_running`.
+  (`follower`/`candidate`/`leader`), `term`, `leader`, `active_leader`, `quorum`, `solo` (hospedando sozinho pelo
+  fallback), `solo_fallback`, `snapshot` e `bot_running`.
 - O nó que caiu e voltou entra como seguidor e recebe o snapshot atual do líder automaticamente; não é preciso
   reconfigurar nada.
 - **Configurações compartilhadas:** além do snapshot, todos os nós mantêm uma réplica das configurações no próprio
@@ -864,7 +877,7 @@ $env:TTSBOT_ONLINE_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, pool de servidores do bot (worker HTTP `GET /health` + `POST /synth`, ping/failover/cooldown, seleção manual/automática e `/setserverviaping`), modo cluster (eleição por quórum, aluguel do líder, snapshots do SQLite, failover com 3 nós e retorno do nó antigo como seguidor) e a marca `Legere Bot` (`BOT_NAME` e rodapés).
+A suíte cobre: limpeza de texto (emojis, menções, spoilers, URLs, anexos, forwards, `xsaid`, letras repetidas), limites e valores ilimitados, divisão de textos longos, SQLite, catálogo de vozes idiomas, perfis/resolução de modo, síntese/cache/FFmpeg, pipeline de mensagens, árvore de comandos slash, validação do payload, help e autocomplete, pool de servidores do bot (worker HTTP `GET /health` + `POST /synth`, ping/failover/cooldown, seleção manual/automática e `/setserverviaping`), modo cluster (eleição por quórum, aluguel do líder, snapshots do SQLite, failover com 3 nós, retorno do nó antigo como seguidor e fallback solo quando só um nó responde) e a marca `Legere Bot` (`BOT_NAME` e rodapés).
 
 Servidor de login opcional (Node.js 18+; não usa rede nem credenciais reais):
 

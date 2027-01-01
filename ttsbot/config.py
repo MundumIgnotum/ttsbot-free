@@ -178,6 +178,10 @@ class Config:
     bot_cluster_heartbeat_seconds: float = 2.0
     bot_cluster_lease_seconds: float = 6.0
     bot_cluster_snapshot_interval_seconds: float = 5.0
+    # Se nenhum outro no responder por um periodo de carencia (2,5x o aluguel),
+    # o no sozinho passa a hospedar o bot sem quorum (em vez de ficar preso em
+    # eleicoes perdidas). Desligue para exigir maioria sempre.
+    bot_cluster_solo_fallback: bool = True
 
     @property
     def is_worker(self) -> bool:
@@ -304,5 +308,8 @@ class Config:
             bot_cluster_lease_seconds=cluster_lease,
             bot_cluster_snapshot_interval_seconds=_server_float(
                 "BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS", 5.0, 2.0, 300.0
+            ),
+            bot_cluster_solo_fallback=_parse_bool(
+                os.getenv("BOT_CLUSTER_SOLO_FALLBACK"), True
             ),
         )

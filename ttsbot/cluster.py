@@ -11,6 +11,11 @@ mesmo codigo e nao existe um "bot principal" fixo:
   lider conecta o bot no Discord e usa os outros nos como workers de TTS;
 - o lider so continua conectado enquanto confirmar o aluguel (lease) com a
   maioria; se ele cair, os seguidores elegem outro no e o bot volta sozinho;
+- se nenhum outro no responder por um periodo de carencia (2,5x o aluguel) e
+  ``BOT_CLUSTER_SOLO_FALLBACK`` estiver ligado (padrao), o no que ficou sozinho
+  assume como lider solo e hospeda o bot; quando qualquer outro no voltar a
+  responder, ele retoma a votacao normal (com quorum) e sai do modo solo. Com
+  o fallback desligado, exige maioria sempre;
 - o lider replica o SQLite do bot (``ttsbot.db``) para os seguidores por
   snapshots; quem for eleito depois restaura o ultimo snapshot antes de
   conectar o bot;
@@ -260,6 +265,9 @@ class ClusterNode:
         self.lease = max(float(config.bot_cluster_lease_seconds), self.heartbeat * 3.0)
         self.snapshot_interval = max(0.1, float(config.bot_cluster_snapshot_interval_seconds))
         self.can_lead = can_lead
+        self.solo_fallback = bool(config.bot_cluster_solo_fallback)
+        # Tempo sem noticias de nenhum outro no antes de hospedar o bot sozinho.
+        self.solo_grace = self.lease * 2.5
         # O timeout de cada chamada entre pares precisa caber com folga dentro
         # do aluguel (lease): se um par estiver inalcancavel, o lider ainda tem
         # que confirmar o quorum com os outros antes do proprio aluguel vencer.
@@ -282,6 +290,8 @@ class ClusterNode:
         self.leader_name: str | None = None
         self._lease_until = 0.0  # seguidor: ate quando vale o aluguel do lider
         self._lease_valid_until = 0.0  # lider: ate quando pode continuar agindo
+        self._solo = False  # lider hospedando o bot sem quorum (fallback solo)
+        self._last_contact_at = self._now()  # ultimo instante em que outro no respondeu
         self._election_deadline = 0.0
         self._next_heartbeat_at = 0.0
         self._next_publish_at = 0.0
@@ -323,6 +333,10 @@ class ClusterNode:
 
     def _now(self) -> float:
         return self._clock()
+
+    def _note_contact(self) -> None:
+        """Marca que outro no do cluster deu sinal de vida (resposta ou pedido)."""
+        self._last_contact_at = self._now()
 
     def _jitter(self) -> float:
         return random.uniform(0.05, max(0.1, min(1.5, self.lease * 0.25)))
@@ -453,6 +467,8 @@ class ClusterNode:
             "quorum": self.quorum,
             "cluster_size": len(self.peers),
             "lease_remaining": round(remaining, 2),
+            "solo": self._solo,
+            "solo_fallback": self.solo_fallback,
             "snapshot": self._snapshot_payload(),
             "bot_running": self._bot is not None,
         }
@@ -537,6 +553,7 @@ class ClusterNode:
         self.voted_for = None
         self.role = ROLE_FOLLOWER
         self.leader_name = None
+        self._solo = False
         self._lease_valid_until = 0.0
         self._lease_until = 0.0
         self._next_heartbeat_at = 0.0
@@ -554,6 +571,7 @@ class ClusterNode:
         was_leader = self.role == ROLE_LEADER
         self.role = ROLE_FOLLOWER
         self.leader_name = None
+        self._solo = False
         self._lease_valid_until = 0.0
         self._lease_until = 0.0
         self._next_heartbeat_at = 0.0
@@ -589,6 +607,7 @@ class ClusterNode:
                 "reason": "self",
                 "snapshot": self._snapshot_payload(),
             }
+        self._note_contact()
         if term < self.term:
             return {
                 "ok": True,
@@ -605,6 +624,7 @@ class ClusterNode:
 
         self.leader_name = leader_name
         self.role = ROLE_FOLLOWER
+        self._solo = False
         self._lease_until = now + lease
         self._election_deadline = self._lease_until + self._jitter()
         return {
@@ -625,6 +645,7 @@ class ClusterNode:
             return {"ok": False, "error": "invalid candidate"}
         candidate_name = candidate.strip()[:60]
         now = self._now()
+        self._note_contact()
 
         if term < self.term:
             return {"ok": True, "granted": False, "term": self.term, "reason": "stale term"}
@@ -663,6 +684,7 @@ class ClusterNode:
         self.voted_for = candidate_name
         self.role = ROLE_FOLLOWER
         self.leader_name = None
+        self._solo = False
         self._lease_until = 0.0
         self._election_deadline = now + self._election_delay()
         self._save_state()
@@ -734,6 +756,7 @@ class ClusterNode:
 
     async def receive_snapshot(self, info: SnapshotInfo, body: bytes) -> bool:
         """Guarda um snapshot recebido do lider (se for mais novo que o atual)."""
+        self._note_contact()
         if info.term < self.term or info.key() <= self._snapshot.key():
             return False
         async with self._snapshot_lock:
@@ -849,6 +872,7 @@ class ClusterNode:
             return
         self.role = ROLE_LEADER
         self.leader_name = self.self_name
+        self._solo = False
         # So age depois de confirmar o aluguel com a maioria (primeiro batimento).
         self._lease_valid_until = 0.0
         self._next_heartbeat_at = 0.0
@@ -858,6 +882,27 @@ class ClusterNode:
             "bot to Discord after confirming quorum",
             self.self_name,
             term,
+        )
+
+    def _become_solo_leader(self, term: int) -> None:
+        """Assume como lider sem quorum: nenhum outro no respondeu por solo_grace."""
+        if self.role != ROLE_CANDIDATE or self.term != term:
+            return
+        now = self._now()
+        self.role = ROLE_LEADER
+        self.leader_name = self.self_name
+        self._solo = True
+        self._lease_valid_until = now + self.lease
+        self._next_heartbeat_at = 0.0
+        self._next_publish_at = 0.0
+        log.warning(
+            "Cluster node '%s' is hosting the bot alone (term %d): no other node "
+            "answered for %.1f s (quorum %d); solo fallback active until any node "
+            "responds",
+            self.self_name,
+            term,
+            self.solo_grace,
+            self.quorum,
         )
 
     async def _run_election(self, term: int) -> None:
@@ -876,9 +921,11 @@ class ClusterNode:
         votes = 1
         highest = term
         not_before = 0.0
+        responded = 0
         for res in results:
             if not isinstance(res, dict):
                 continue
+            responded += 1
             rterm = res.get("term")
             if _is_int(rterm) and rterm > highest:
                 highest = int(rterm)
@@ -891,24 +938,47 @@ class ClusterNode:
                 and res.get("granted") is not True
             ):
                 not_before = max(not_before, self._now() + float(remaining))
+        if responded:
+            self._note_contact()
+        now = self._now()
         if highest > self.term:
             self._advance_term(highest)
             return
         if votes >= self.quorum:
             self._become_leader(term)
             return
+        alone = responded == 0
+        can_solo = self.solo_fallback and self.can_lead and self.quorum > 1
+        if alone and can_solo and now - self._last_contact_at >= self.solo_grace:
+            self._become_solo_leader(term)
+            return
         # Nao venceu: volta a ser seguidor e tenta de novo depois.
         self.role = ROLE_FOLLOWER
         self.leader_name = None
-        retry_at = max(self._now() + self.lease * 0.5, not_before) + self._jitter()
+        retry_at = max(now + self.lease * 0.5, not_before) + self._jitter()
+        if alone and can_solo:
+            # Sozinho e ainda dentro da carencia: so tenta de novo no fim dela
+            # (evita eleicoes perdidas em serie que so inflam o termo).
+            grace_at = self._last_contact_at + self.solo_grace
+            retry_at = max(retry_at, grace_at) + self._jitter()
+            log.info(
+                "Cluster node '%s' did not win the election in term %d (%d/%d votes); "
+                "no other node answered; hosting the bot alone in %.1f s if still alone",
+                self.self_name,
+                term,
+                votes,
+                self.quorum,
+                max(0.0, grace_at - now),
+            )
+        else:
+            log.info(
+                "Cluster node '%s' did not win the election in term %d (%d/%d votes)",
+                self.self_name,
+                term,
+                votes,
+                self.quorum,
+            )
         self._election_deadline = retry_at
-        log.info(
-            "Cluster node '%s' did not win the election in term %d (%d/%d votes)",
-            self.self_name,
-            term,
-            votes,
-            self.quorum,
-        )
 
     async def _heartbeat_round(self) -> None:
         if self.role != ROLE_LEADER:
@@ -926,11 +996,13 @@ class ClusterNode:
             return
         acks = 1
         highest = term
+        responded = 0
         now = self._now()
         for peer, res in zip(others, results):
             if not isinstance(res, dict):
                 peer.reachable = False
                 continue
+            responded += 1
             peer.reachable = True
             peer.last_ok = now
             rterm = res.get("term")
@@ -944,11 +1016,39 @@ class ClusterNode:
                     peer.snapshot = (int(s_term), int(s_seq))
             if res.get("granted") is True and rterm == term:
                 acks += 1
+        if responded:
+            self._note_contact()
         if highest > self.term:
             self._advance_term(highest)
             return
         if acks >= self.quorum:
             self._lease_valid_until = started + self.lease
+            if self._solo:
+                self._solo = False
+                log.warning(
+                    "Cluster node '%s' is no longer alone: quorum confirmed (%d/%d) in "
+                    "term %d",
+                    self.self_name,
+                    acks,
+                    self.quorum,
+                    term,
+                )
+        elif self._solo:
+            if responded == 0 and self.solo_fallback:
+                # Sozinho de verdade: renova o proprio aluguel ate alguem responder.
+                self._lease_valid_until = started + self.lease
+            else:
+                # Alguem respondeu (ou o fallback foi desligado): sem quorum, nao
+                # renova; sai quando o aluguel vencer e volta a disputar normal.
+                self._solo = False
+                log.warning(
+                    "Cluster node '%s' is no longer alone but has no quorum (%d/%d) in "
+                    "term %d; it will step down when the lease expires",
+                    self.self_name,
+                    acks,
+                    self.quorum,
+                    term,
+                )
         # Quem estiver com snapshot atrasado recebe o snapshot atual.
         if self._snapshot.key() > (0, 0):
             for peer in others:
@@ -1257,6 +1357,8 @@ class ClusterNode:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession()
         now = self._now()
+        self._solo = False
+        self._last_contact_at = now
         self._election_deadline = now + self._election_delay()
         self._next_heartbeat_at = now
         self._tasks = [
@@ -1291,6 +1393,7 @@ class ClusterNode:
         was_leader = self.role == ROLE_LEADER
         self.role = ROLE_FOLLOWER
         self.leader_name = None
+        self._solo = False
         self._lease_valid_until = 0.0
         if was_leader:
             log.warning("Cluster node '%s' stopped being the bot host: shutting down", self.self_name)
@@ -1336,7 +1439,7 @@ async def _cluster_main(config: Config) -> int:
     await node.start()
     logger.info(
         "Legere Bot cluster node '%s' listening on http://%s:%s (nodes: %d, quorum: %d, "
-        "can host the bot: %s, heartbeat: %.2fs, lease: %.1fs)",
+        "can host the bot: %s, heartbeat: %.2fs, lease: %.1fs, solo fallback: %s)",
         node.self_name,
         config.bot_server_host,
         config.bot_server_port,
@@ -1345,6 +1448,7 @@ async def _cluster_main(config: Config) -> int:
         node.can_lead,
         node.heartbeat,
         node.lease,
+        "on (grace %.1fs)" % node.solo_grace if node.solo_fallback else "off",
     )
     try:
         await stop_event.wait()

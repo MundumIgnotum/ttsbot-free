@@ -89,6 +89,7 @@ Variáveis mais importantes:
 | `BOT_CLUSTER_HEARTBEAT_SECONDS` | `2` | Opcional (cluster). Intervalo do batimento cardíaco do líder (0,5 a 30 s). |
 | `BOT_CLUSTER_LEASE_SECONDS` | `6` | Opcional (cluster). Validade do líder sem batimento; se vencer, ele se desliga e outro é eleito (3 a 120 s, sempre pelo menos 3× o batimento). |
 | `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` | `5` | Opcional (cluster). Intervalo mínimo entre snapshots do SQLite enviados aos seguidores (2 a 300 s). |
+| `BOT_CLUSTER_SOLO_FALLBACK` | `1` | Opcional (cluster). `1` (padrão) faz o nó sozinho assumir e hospedar o bot se nenhum outro nó responder por 2,5× o aluguel (≈ 15 s no padrão); `0` exige maioria sempre (o bot fica offline sem quórum). |
 
 Como o site chega ao bot: o botão **Aplicar pelo site** (configurador em `docs/`) grava as preferências pessoais de voz no
 `auth-server/`; o bot consulta `GET /api/bot/preferences` a cada `AUTH_SYNC_INTERVAL_SECONDS` e aplica no SQLite local
@@ -176,6 +177,7 @@ DISCORD_TOKEN=<o mesmo token do bot>
 # BOT_CLUSTER_HEARTBEAT_SECONDS=2           # 0,5 a 30 (padrão 2)
 # BOT_CLUSTER_LEASE_SECONDS=6               # 3 a 120 (padrão 6; sempre >= 3x o batimento)
 # BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS=5   # 2 a 300 (padrão 5)
+# BOT_CLUSTER_SOLO_FALLBACK=1               # 1 = sozinho por 2,5x o aluguel (~15 s) hospeda o bot; 0 = exige maioria sempre
 # BOT_SETTINGS_SYNC_INTERVAL_SECONDS=20     # 5 a 3600 (padrão 20): troca das configurações salvas entre os nós
 ```
 
@@ -185,6 +187,11 @@ DISCORD_TOKEN=<o mesmo token do bot>
   precisa do `.env` completo do bot (token, `AUTH_SERVER_URL`, `BOT_SYNC_SECRET`, etc.). Em nós com pouca RAM
   (ex.: plano grátis do ACLClouds), use `BOT_CLUSTER_CAN_LEAD=0` — ele continua votando e gerando TTS, mas não
   carrega o `discord.py`. Mantenha pelo menos 2 nós com token (idealmente os 3).
+- **Fallback solo:** se nenhum outro nó responder por `2,5 × BOT_CLUSTER_LEASE_SECONDS` (≈ 15 s com o padrão 6 s), o
+  nó sozinho assume como líder solo e hospeda o bot em vez de ficar repetindo eleições perdidas (`(1/2 votes)`).
+  Quando outro nó voltar a responder, ele confirma o quórum e sai do modo solo sozinho (o que voltou entra como
+  seguidor e recebe os snapshots). Um nó isolado por partição de rede por mais que a carência também assume, podendo
+  haver dois bots por alguns instantes até a rede voltar; use `BOT_CLUSTER_SOLO_FALLBACK=0` para exigir maioria sempre.
 - **O que é replicado:** o líder envia snapshots do SQLite (`Wispbyte/data/ttsbot.db` ou `DATA_DIR/ttsbot.db`) aos
   seguidores a cada `BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS` quando o banco muda; quem assumir restaura o snapshot
   antes de conectar o bot. Alterações dos últimos segundos antes de uma queda brusca podem se perder.
@@ -194,9 +201,11 @@ DISCORD_TOKEN=<o mesmo token do bot>
   Os detalhes (quem não tem recebe, mais recente vence) estão em
   [Configurações compartilhadas entre os servidores](../README.md#6-configurações-compartilhadas-entre-os-servidores).
 - **Como conferir:** no console cada nó mostra `Legere Bot cluster node '<nome>' listening on ...`; o líder mostra
-  `Cluster node '<nome>' was elected the bot host (term N)` e os seguidores recebem snapshots. Com o segredo,
+  `Cluster node '<nome>' was elected the bot host (term N)` (ou `is hosting the bot alone (term N)` quando está
+  sozinho pelo fallback solo) e os seguidores recebem snapshots. Com o segredo,
   `GET https://<url-do-no>/peer/status` (cabeçalho `X-Bot-Server-Secret`) mostra `role`, `leader`, `term`,
-  `quorum`, `bot_running` e `snapshot`. No Discord, `/setserverviaping` no líder lista os outros nós.
+  `quorum`, `solo` (hospedando sozinho pelo fallback), `bot_running` e `snapshot`. No Discord, `/setserverviaping`
+  no líder lista os outros nós.
 - **Sem `DISCORD_TOKEN` em nenhum nó com `BOT_CLUSTER_CAN_LEAD=1`** o nó nem inicia (erro explicando o que falta).
 
 ---

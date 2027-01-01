@@ -7,8 +7,8 @@ Covers:
 - election rules (quorum, lease, vote, snapshot ordering);
 - snapshot publish / receive / restore;
 - 3-node end-to-end: election, snapshot replication, failover when the node
-  hosting the bot stops, old host rejoining as follower, BOT_CLUSTER_CAN_LEAD=0
-  and minority isolation.
+  hosting the bot stops, old host rejoining as follower, BOT_CLUSTER_CAN_LEAD=0,
+  minority isolation and the solo fallback (BOT_CLUSTER_SOLO_FALLBACK).
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from ttsbot.cluster import (
     PEER_HEADER_SHA256,
     PEER_HEADER_SOURCE,
     PEER_HEADER_TERM,
+    ROLE_CANDIDATE,
     ROLE_FOLLOWER,
     ROLE_LEADER,
     SQLITE_MAGIC,
@@ -88,6 +89,7 @@ ENV_KEYS = (
     "BOT_CLUSTER_HEARTBEAT_SECONDS",
     "BOT_CLUSTER_LEASE_SECONDS",
     "BOT_CLUSTER_SNAPSHOT_INTERVAL_SECONDS",
+    "BOT_CLUSTER_SOLO_FALLBACK",
 )
 
 
@@ -166,6 +168,7 @@ def test_config_cluster_mode_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert cfg.bot_cluster_heartbeat_seconds == 2.0
     assert cfg.bot_cluster_lease_seconds == 6.0
     assert cfg.bot_cluster_snapshot_interval_seconds == 5.0
+    assert cfg.bot_cluster_solo_fallback is True
     assert cfg.bot_server_pool_enabled is True
 
 
@@ -221,6 +224,13 @@ def test_config_cluster_mode_aliases_and_clamps(
     for text, expected in (("sim", True), ("1", True), ("yes", True), ("off", False), ("não", False)):
         monkeypatch.setenv("BOT_CLUSTER_CAN_LEAD", text)
         assert Config.from_env(tmp_path, load_dotenv_file=False).bot_cluster_can_lead is expected
+
+    for text, expected in (("0", False), ("off", False), ("1", True), ("sim", True)):
+        monkeypatch.setenv("BOT_CLUSTER_SOLO_FALLBACK", text)
+        assert (
+            Config.from_env(tmp_path, load_dotenv_file=False).bot_cluster_solo_fallback
+            is expected
+        )
 
 
 def test_bot_main_dispatches_cluster_mode(monkeypatch: pytest.MonkeyPatch):
@@ -415,6 +425,81 @@ def test_handle_lease_self_and_leader_step_down(tmp_path: Path):
     assert node.leader_name == "alpha"
     assert node._lease_valid_until == 0.0
 
+    # a higher-term lease also clears solo mode (normal follower again)
+    node.term = 5
+    node.role = ROLE_LEADER
+    node.leader_name = "beta"
+    node._solo = True
+    node._lease_valid_until = clock.now + 10.0
+    res = node.handle_lease(6, "gamma", 5.0)
+    assert res["ok"] is True and res["granted"] is True and res["term"] == 6
+    assert node.role == ROLE_FOLLOWER
+    assert node.leader_name == "gamma"
+    assert node._solo is False
+    assert node._lease_valid_until == 0.0
+
+
+def test_run_election_solo_fallback(tmp_path: Path):
+    clock = FakeClock()
+    cfg = make_config(tmp_path, "alpha", THREE_SERVERS)
+    node = ClusterNode(cfg, clock=clock)
+    assert node.solo_fallback is True
+    assert node.quorum == 2
+    assert node.solo_grace == pytest.approx(node.lease * 2.5)
+    node._last_contact_at = clock.now
+    node.term = 9
+    node.role = ROLE_CANDIDATE
+    node.voted_for = "alpha"
+
+    # inside the grace window: election fails and the next try waits for grace
+    clock.advance(node.solo_grace * 0.5)
+    asyncio.run(node._run_election(9))
+    assert node.role == ROLE_FOLLOWER
+    assert node._solo is False
+    assert node.leader_name is None
+    assert node._election_deadline >= node._last_contact_at + node.solo_grace
+
+    # still alone after the grace period: the next election makes it solo leader
+    node.term = 10
+    node.role = ROLE_CANDIDATE
+    node.voted_for = "alpha"
+    clock.now = node._last_contact_at + node.solo_grace
+    asyncio.run(node._run_election(10))
+    assert node.role == ROLE_LEADER
+    assert node.leader_name == "alpha"
+    assert node._solo is True
+    assert node.is_active_leader is True
+    assert node._lease_valid_until == pytest.approx(clock.now + node.lease)
+    status = node.status_payload()
+    assert status["solo"] is True
+    assert status["solo_fallback"] is True
+
+    # heartbeat with no peer answering renews the solo lease
+    clock.advance(node.lease * 0.5)
+    asyncio.run(node._heartbeat_round())
+    assert node.role == ROLE_LEADER
+    assert node._solo is True
+    assert node.is_active_leader is True
+    assert node._lease_valid_until == pytest.approx(clock.now + node.lease)
+
+    # with the fallback disabled a lone node never leaves the follower role
+    strict_clock = FakeClock()
+    strict_cfg = make_config(
+        tmp_path / "strict", "alpha", THREE_SERVERS, bot_cluster_solo_fallback=False
+    )
+    strict = ClusterNode(strict_cfg, clock=strict_clock)
+    assert strict.solo_fallback is False
+    strict._last_contact_at = strict_clock.now
+    strict.term = 3
+    strict.role = ROLE_CANDIDATE
+    strict.voted_for = "alpha"
+    strict_clock.advance(strict.solo_grace * 5)
+    asyncio.run(strict._run_election(3))
+    assert strict.role == ROLE_FOLLOWER
+    assert strict._solo is False
+    assert strict.leader_name is None
+    assert strict.is_active_leader is False
+
 
 # ------------------------------------------------------------------ HTTP layer
 def test_cluster_http_auth_and_peer_routes(tmp_path: Path):
@@ -467,6 +552,8 @@ def test_cluster_http_auth_and_peer_routes(tmp_path: Path):
                     assert data["cluster_size"] == 3
                     assert data["can_lead"] is True
                     assert data["active_leader"] is False
+                    assert data["solo"] is False
+                    assert data["solo_fallback"] is True
 
                 # lease via HTTP
                 async with session.post(
@@ -1103,7 +1190,12 @@ async def test_cluster_leader_steps_down_when_it_loses_contact(tmp_path: Path):
     try:
         for name in names:
             running[name] = await start_cluster_node(
-                tmp_path, name, urls, ports[name], registry
+                tmp_path,
+                name,
+                urls,
+                ports[name],
+                registry,
+                bot_cluster_solo_fallback=False,
             )
 
         def leader_up() -> bool:
@@ -1133,9 +1225,11 @@ async def test_cluster_leader_steps_down_when_it_loses_contact(tmp_path: Path):
             and not registry[leader.name][-1].started,
             timeout=3.0,
         ), "isolated leader did not close its bot"
-        # it keeps trying elections but can never reach quorum alone
+        # with BOT_CLUSTER_SOLO_FALLBACK=0 it keeps trying elections but can
+        # never reach quorum alone
         await asyncio.sleep(0.5)
         assert leader.node.is_active_leader is False
+        assert leader.node._solo is False
         assert leader.node._bot is None
         assert len(registry[leader.name]) == 1
     finally:
@@ -1151,17 +1245,192 @@ async def test_cluster_minority_node_does_not_become_leader(tmp_path: Path):
     urls = {name: f"http://127.0.0.1:{ports[name]}" for name in names}
     registry: dict[str, list[FakeBot]] = {}
     running = await start_cluster_node(
-        tmp_path, "alpha", urls, ports["alpha"], registry
+        tmp_path,
+        "alpha",
+        urls,
+        ports["alpha"],
+        registry,
+        bot_cluster_solo_fallback=False,
     )
     try:
         assert await wait_until(lambda: running.node.term >= 1, timeout=5.0)
         await asyncio.sleep(1.2)
         assert running.node.is_active_leader is False
         assert running.node.role != ROLE_LEADER
+        assert running.node._solo is False
         assert running.node._bot is None
         assert not registry.get("alpha")
         status = running.node.status_payload()
         assert status["active_leader"] is False
         assert status["quorum"] == 2
+        assert status["solo"] is False
     finally:
         await stop_cluster_node(running)
+
+
+async def test_cluster_lone_node_hosts_bot_with_solo_fallback(tmp_path: Path):
+    names = ["alpha", "beta", "gamma"]
+    ports = dict(zip(names, free_ports(3)))
+    # only alpha listens; beta/gamma ports stay closed (unreachable peers)
+    urls = {name: f"http://127.0.0.1:{ports[name]}" for name in names}
+    registry: dict[str, list[FakeBot]] = {}
+    alpha = await start_cluster_node(
+        tmp_path, "alpha", urls, ports["alpha"], registry
+    )
+    beta: RunningNode | None = None
+    try:
+        started_at = time.monotonic()
+
+        def solo_up() -> bool:
+            bots = registry.get("alpha") or []
+            return (
+                alpha.node.is_active_leader
+                and alpha.node._solo is True
+                and alpha.node._bot is not None
+                and bool(bots)
+                and bots[-1].started
+            )
+
+        assert await wait_until(solo_up, timeout=10.0), (
+            "lone node did not host the bot with the solo fallback"
+        )
+        # the grace period was respected before hosting alone
+        assert time.monotonic() - started_at >= alpha.node.solo_grace * 0.9
+        assert alpha.node.leader_name == "alpha"
+        assert alpha.node.term >= 1
+        assert registry["alpha"][-1].token == "test-token"
+        assert alpha.node.status_payload()["solo"] is True
+
+        # while alone it does not keep inflating the term with failed elections
+        solo_term = alpha.node.term
+        await asyncio.sleep(0.35)
+        assert alpha.node.term == solo_term
+        assert alpha.node.is_active_leader and alpha.node._solo is True
+
+        # the solo leader still publishes snapshots of its database
+        db = Database(alpha.config.db_path)
+        await db.connect()
+        await db.set_meta("solo_test", "v1")
+        await db.close()
+        assert await wait_until(
+            lambda: alpha.node._snapshot.key() > (0, 0)
+            and alpha.node._snapshot.source == "alpha",
+            timeout=5.0,
+        ), "solo leader did not publish a snapshot"
+
+        # another node comes back: it follows the solo leader, which confirms
+        # quorum again and leaves solo mode (single bot the whole time)
+        beta = await start_cluster_node(tmp_path, "beta", urls, ports["beta"], registry)
+        assert await wait_until(
+            lambda: alpha.node._solo is False
+            and alpha.node.is_active_leader
+            and beta.node.role == ROLE_FOLLOWER
+            and beta.node.leader_name == "alpha"
+            and beta.node._snapshot.key() == alpha.node._snapshot.key(),
+            timeout=5.0,
+        ), "returning node did not restore quorum for the solo leader"
+        assert beta.node._bot is None
+        assert not registry.get("beta")
+        assert alpha.node._bot is not None
+        assert registry["alpha"][-1].started
+        assert read_meta(beta.node.snapshot_db_path, "solo_test") == "v1"
+
+        await asyncio.sleep(0.4)
+        assert alpha.node.is_active_leader and alpha.node._solo is False
+        assert beta.node._bot is None
+        assert len(registry.get("alpha", [])) == 1
+    finally:
+        if beta is not None:
+            with contextlib.suppress(Exception):
+                await stop_cluster_node(beta)
+        with contextlib.suppress(Exception):
+            await stop_cluster_node(alpha)
+
+
+async def test_cluster_lost_quorum_leader_resumes_alone_then_returns_to_quorum(
+    tmp_path: Path,
+):
+    names = ["alpha", "beta", "gamma"]
+    ports = dict(zip(names, free_ports(3)))
+    urls = {name: f"http://127.0.0.1:{ports[name]}" for name in names}
+    registry: dict[str, list[FakeBot]] = {}
+    running: dict[str, RunningNode] = {}
+    try:
+        for name in names:
+            running[name] = await start_cluster_node(
+                tmp_path, name, urls, ports[name], registry
+            )
+
+        def active() -> list[RunningNode]:
+            return [rn for rn in running.values() if rn.node.is_active_leader]
+
+        def leader_up() -> bool:
+            leaders = active()
+            return (
+                len(leaders) == 1
+                and leaders[0].node._bot is not None
+                and bool(registry.get(leaders[0].name))
+                and registry[leaders[0].name][-1].started
+            )
+
+        assert await wait_until(leader_up), "no leader with a running bot was elected"
+        leader = active()[0]
+        survivor = next(rn for rn in running.values() if rn is not leader)
+        # cut the leader off from both followers (it keeps running, alone)
+        for rn in [item for item in running.values() if item is not leader]:
+            await stop_cluster_node(rn)
+            del running[rn.name]
+
+        # the isolated leader first steps down (short outages stay safe) ...
+        assert await wait_until(
+            lambda: not leader.node.is_active_leader and leader.node.role != ROLE_LEADER,
+            timeout=3.0,
+        ), "isolated leader did not step down"
+        assert await wait_until(
+            lambda: leader.node._bot is None
+            and registry[leader.name][-1].closed
+            and not registry[leader.name][-1].started,
+            timeout=3.0,
+        ), "isolated leader did not close its bot"
+
+        # ... then, still alone after the grace period, it resumes hosting alone
+        def solo_up() -> bool:
+            bots = registry.get(leader.name) or []
+            return (
+                leader.node.is_active_leader
+                and leader.node._solo is True
+                and leader.node._bot is not None
+                and len(bots) >= 2
+                and bots[-1].started
+            )
+
+        assert await wait_until(solo_up, timeout=10.0), (
+            "lonely node did not resume hosting the bot with the solo fallback"
+        )
+        solo_term = leader.node.term
+        await asyncio.sleep(0.25)
+        assert leader.node.term == solo_term
+        assert leader.node.is_active_leader and leader.node._solo is True
+
+        # a follower comes back: it follows the solo leader, which confirms
+        # quorum again and leaves solo mode
+        running[survivor.name] = await start_cluster_node(
+            tmp_path, survivor.name, urls, ports[survivor.name], registry
+        )
+        returning = running[survivor.name]
+        assert await wait_until(
+            lambda: leader.node._solo is False
+            and leader.node.is_active_leader
+            and returning.node.role == ROLE_FOLLOWER
+            and returning.node.leader_name == leader.name,
+            timeout=5.0,
+        ), "returning follower did not restore quorum for the solo leader"
+        assert returning.node._bot is None
+        assert not registry.get(returning.name)
+        assert leader.node._bot is not None
+        assert registry[leader.name][-1].started
+        assert len(active()) == 1 and active()[0] is leader
+    finally:
+        for rn in list(running.values()):
+            with contextlib.suppress(Exception):
+                await stop_cluster_node(rn)
