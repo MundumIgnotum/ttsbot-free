@@ -21,6 +21,24 @@ def main() -> int:
     )
     log = logging.getLogger("ttsbot")
 
+    # Diagnostico de inicializacao: mostra qual .env foi lido e de onde veio
+    # cada configuracao importante, sem imprimir valores de segredos.
+    for line in config.env_report:
+        log.info("%s", line)
+    log.info(
+        "Config: mode=%s name=%s servers=%d settings_sync=%s secret=%s "
+        "token=%s auth_server=%s prefs_sync=%s solo_fallback=%s",
+        config.bot_server_mode,
+        config.bot_server_name or "-",
+        len(config.bot_servers),
+        "on" if config.bot_server_pool_enabled else "off",
+        "set" if config.bot_server_secret else "missing",
+        "set" if config.token else "missing",
+        "set" if config.auth_server_url else "missing",
+        "on" if config.auth_server_url and config.bot_sync_secret else "off",
+        "on" if config.bot_cluster_solo_fallback else "off",
+    )
+
     if config.is_worker:
         # Servidor do bot (pool de TTS): nao conecta no Discord, so gera audio.
         # Import tardio de proposito: o worker nao carrega discord.py/PyNaCl,

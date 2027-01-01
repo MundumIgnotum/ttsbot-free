@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 # Limite de servidores do bot configurados (o menu do Discord aceita 25 opcoes;
 # 24 servidores + a opcao "Automatico" = 25).
@@ -19,6 +19,77 @@ _BOT_SERVER_SPLIT_RE = re.compile(r"[,;\r\n]+")
 _WORKER_MODE_ALIASES = frozenset({"worker", "node", "server", "tts"})
 _CLUSTER_MODE_ALIASES = frozenset({"cluster", "peer", "hybrid"})
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off", "nao", "não"})
+# Variaveis mostradas no diagnostico de inicializacao (apenas nomes e origem).
+_ENV_DIAG_KEYS = (
+    "BOT_SERVER_MODE",
+    "BOT_SERVER_NAME",
+    "BOT_SERVERS",
+    "BOT_SERVER_SECRET",
+    "DISCORD_TOKEN",
+    "AUTH_SERVER_URL",
+    "BOT_SYNC_SECRET",
+    "DATA_DIR",
+)
+
+
+def load_env_file(path: Path) -> tuple[str, ...]:
+    """Carrega um .env sem sobrescrever variaveis nao vazias ja definidas.
+
+    Variaveis ausentes ou vazias no ambiente (comuns em paineis que cadastram a
+    variavel sem valor) recebem o valor do arquivo. Devolve linhas de
+    diagnostico seguras: apenas nomes de variaveis e origem, nunca valores.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return (
+            f"Env file: {path} (exists=False, keys=0, loaded=0, "
+            "filled_empty_env=0, kept_env=0)",
+        )
+    try:
+        values = dotenv_values(path)
+    except Exception as exc:  # arquivo ilegivel ou formato invalido
+        return (f"Env file: {path} (exists=True, error={type(exc).__name__})",)
+
+    before = {key: os.environ.get(key) for key in _ENV_DIAG_KEYS}
+    loaded = 0
+    filled_empty = 0
+    kept = 0
+    for key, raw in values.items():
+        if not key or raw is None:
+            continue
+        value = raw.strip()
+        if not value:
+            continue
+        current = os.environ.get(key)
+        if current is None or not current.strip():
+            os.environ[key] = value
+            loaded += 1
+            if current is not None:
+                filled_empty += 1
+        else:
+            kept += 1
+
+    sources: list[str] = []
+    for key in _ENV_DIAG_KEYS:
+        raw_file = values.get(key)
+        file_ok = isinstance(raw_file, str) and bool(raw_file.strip())
+        raw_before = before[key]
+        if raw_before is not None and raw_before.strip():
+            label = "env"
+        elif file_ok and raw_before is not None:
+            label = "env-empty->file"
+        elif file_ok:
+            label = "file"
+        elif raw_before is not None:
+            label = "env-empty"
+        else:
+            label = "missing"
+        sources.append(f"{key}={label}")
+    return (
+        f"Env file: {path} (exists=True, keys={len(values)}, loaded={loaded}, "
+        f"filled_empty_env={filled_empty}, kept_env={kept})",
+        "Env sources: " + ", ".join(sources),
+    )
 
 
 def normalize_bot_server_url(value: str | None) -> str | None:
@@ -182,6 +253,8 @@ class Config:
     # o no sozinho passa a hospedar o bot sem quorum (em vez de ficar preso em
     # eleicoes perdidas). Desligue para exigir maioria sempre.
     bot_cluster_solo_fallback: bool = True
+    # Diagnostico seguro do carregamento do .env (nomes/origem, nunca valores).
+    env_report: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def is_worker(self) -> bool:
@@ -216,8 +289,16 @@ class Config:
     def from_env(cls, base_dir: Path | None = None, *, load_dotenv_file: bool = True) -> "Config":
         if base_dir is None:
             base_dir = Path(__file__).resolve().parent.parent
+        env_report: tuple[str, ...] = ()
         if load_dotenv_file:
-            load_dotenv(base_dir / ".env", override=False)
+            env_path = base_dir / ".env"
+            env_report = load_env_file(env_path)
+            wisp_env = base_dir / "Wispbyte" / ".env"
+            if wisp_env.is_file() and wisp_env.resolve() != env_path.resolve():
+                env_report += (
+                    f"Env note: {wisp_env} exists; it is only read by Wispbyte/bot.py "
+                    f"(root bot.py reads {env_path})",
+                )
 
         data_dir_raw = os.getenv("DATA_DIR", "").strip() or "data"
         data_dir = Path(data_dir_raw)
@@ -312,4 +393,5 @@ class Config:
             bot_cluster_solo_fallback=_parse_bool(
                 os.getenv("BOT_CLUSTER_SOLO_FALLBACK"), True
             ),
+            env_report=env_report,
         )

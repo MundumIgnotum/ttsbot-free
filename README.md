@@ -97,6 +97,21 @@ python bot.py
 
 Copie `.env.example` para `.env` e preencha. O `.env` **nunca** é commitado (está no `.gitignore`).
 
+O bot carrega o `.env` da raiz do repositório ao iniciar. Variáveis **não vazias** já definidas no ambiente/painel têm
+prioridade sobre o arquivo; variáveis **ausentes ou vazias** (comuns em painéis que cadastram a variável sem valor) são
+preenchidas pelo `.env`. No início do log, linhas seguras (sem valores de tokens/segredos) mostram o arquivo lido e a
+origem das principais variáveis:
+
+```text
+Env file: /caminho/do/repo/.env (exists=True, keys=12, loaded=9, filled_empty_env=3, kept_env=3)
+Env sources: BOT_SERVER_MODE=env-empty->file, BOT_SERVER_NAME=file, ..., DATA_DIR=missing
+Config: mode=cluster name=acl servers=3 settings_sync=on secret=set token=set auth_server=set prefs_sync=on solo_fallback=on
+```
+
+Origens: `env` (ambiente/painel), `env-empty->file` (estava vazia e veio do `.env`), `file` (só no `.env`), `env-empty`
+(vazia nos dois) e `missing` (ausente nos dois). Se `Wispbyte/.env` existir e você rodar `python bot.py`, o log avisa
+que esse arquivo não é lido (ele só é usado por `Wispbyte/bot.py`).
+
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | — | **Obrigatório.** Token do bot (Developer Portal → Bot → Reset Token). |

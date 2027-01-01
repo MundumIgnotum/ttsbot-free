@@ -4,7 +4,7 @@ Esta pasta guarda a versão de implantação do Legere Bot para o **Wispbyte** (
 sem mexer no código normal do repositório. O `Wispbyte/bot.py` reaproveita o `bot.py` e o pacote `ttsbot/`
 da raiz e cuida só do que o Wispbyte precisa:
 
-- carrega `Wispbyte/.env` (se existir) e depois o `.env` da raiz, sem sobrescrever variáveis definidas no painel;
+- carrega `Wispbyte/.env` (se existir) e depois o `.env` da raiz, sem sobrescrever variáveis não vazias definidas no painel (variáveis vazias são preenchidas pelo `.env`);
 - usa automaticamente o FFmpeg embutido no pacote **`imageio-ffmpeg`** quando `FFMPEG_PATH` não aponta para
   um binário disponível (a imagem Python do Wispbyte não tem `ffmpeg` nem `apt`/root);
 - guarda SQLite, cache de áudio e temporários em `Wispbyte/data` por padrão.
@@ -55,12 +55,16 @@ comando de início, clique em **Reset to Default**: o comando padrão do Wispbyt
 
 ### 4. Configurar o token e as variáveis
 
-Escolha **uma** das formas (se usar as duas, o painel tem prioridade):
+Escolha **uma** das formas (se usar as duas, valores não vazios do painel têm prioridade):
 
 - **Painel (recomendado):** em **Startup → Server Configuration / Environment Variables**, cadastre
   `DISCORD_TOKEN` com o token do bot.
 - **Arquivo:** em **Files**, copie `Wispbyte/.env.example` para `Wispbyte/.env` e edite o token. Esse arquivo
   não é versionado (está no `.gitignore`); nunca faça commit dele.
+
+Variáveis cadastradas no painel **sem valor** (vazias) são preenchidas pelo `.env`. No console, as linhas
+`[wispbyte] Env file: ...` e `[wispbyte] Env sources: ...` mostram qual arquivo foi lido e a origem das principais
+variáveis (sem imprimir valores de segredos).
 
 Variáveis mais importantes:
 
@@ -284,4 +288,5 @@ python Wispbyte/bot.py
 ```
 
 Localmente, se já existir `ffmpeg` no `PATH`, ele é usado; senão, o ponto de entrada cai para o binário do
-`imageio-ffmpeg`. As variáveis de ambiente do sistema continuam tendo prioridade sobre os arquivos `.env`.
+`imageio-ffmpeg`. As variáveis de ambiente do sistema continuam tendo prioridade sobre os arquivos `.env` quando não
+estão vazias; variáveis vazias são preenchidas pelo `.env`.

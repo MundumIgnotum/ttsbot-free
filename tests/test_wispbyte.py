@@ -28,6 +28,14 @@ def wispbyte_entry():
     return _load_entry_module()
 
 
+def _unset_env(monkeypatch, *keys: str) -> None:
+    # Registra a remocao no monkeypatch para limpar valores gravados direto em
+    # os.environ por load_env_file (delenv em chave ausente nao registra undo).
+    for key in keys:
+        monkeypatch.setenv(key, "temp")
+        monkeypatch.delenv(key, raising=False)
+
+
 def test_wispbyte_requirements_cover_root_requirements_and_bundle_ffmpeg():
     def requirement_lines(path: Path) -> list[str]:
         lines = []
@@ -156,14 +164,50 @@ def test_env_files_precedence_panel_over_wispbyte_over_root(wispbyte_entry, monk
     monkeypatch.setattr(wispbyte_entry, "ROOT", root_dir)
     monkeypatch.setattr(wispbyte_entry, "HERE", wisp_dir)
     monkeypatch.setenv("PREFIX", "-")
-    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
-    monkeypatch.delenv("BOT_NAME", raising=False)
+    _unset_env(monkeypatch, "DISCORD_TOKEN", "BOT_NAME")
 
-    wispbyte_entry._load_dotenv_files()
+    report = "\n".join(wispbyte_entry._load_dotenv_files())
 
     assert os.environ["DISCORD_TOKEN"] == "wisp-token"
     assert os.environ["BOT_NAME"] == "WispBot"
     assert os.environ["PREFIX"] == "-"
+    assert "DISCORD_TOKEN=file" in report
+    assert "root-token" not in report
+    assert "wisp-token" not in report
+
+
+def test_env_files_fill_blank_panel_vars_with_wispbyte_priority(
+    wispbyte_entry, monkeypatch, tmp_path
+):
+    root_dir = tmp_path / "repo"
+    wisp_dir = root_dir / "Wispbyte"
+    wisp_dir.mkdir(parents=True)
+    (root_dir / ".env").write_text(
+        "BOT_SERVER_MODE=cluster\n"
+        "BOT_SERVERS=root=https://root.test\n"
+        "DISCORD_TOKEN=root-token\n",
+        encoding="utf-8",
+    )
+    (wisp_dir / ".env").write_text(
+        "BOT_SERVER_MODE=worker\nDISCORD_TOKEN=wisp-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(wispbyte_entry, "ROOT", root_dir)
+    monkeypatch.setattr(wispbyte_entry, "HERE", wisp_dir)
+    monkeypatch.setenv("BOT_SERVER_MODE", "")
+    monkeypatch.setenv("BOT_SERVERS", "  ")
+    _unset_env(monkeypatch, "DISCORD_TOKEN")
+
+    report = "\n".join(wispbyte_entry._load_dotenv_files())
+
+    assert os.environ["BOT_SERVER_MODE"] == "worker"
+    assert os.environ["DISCORD_TOKEN"] == "wisp-token"
+    assert os.environ["BOT_SERVERS"] == "root=https://root.test"
+    assert "BOT_SERVER_MODE=env-empty->file" in report
+    assert "BOT_SERVERS=env-empty->file" in report
+    assert "DISCORD_TOKEN=file" in report
+    assert "root-token" not in report
+    assert "wisp-token" not in report
 
 
 def test_load_root_bot_rejects_incomplete_repository(wispbyte_entry, monkeypatch, tmp_path):

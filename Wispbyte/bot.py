@@ -23,19 +23,22 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+ENV_REPORT: tuple[str, ...] = ()
 
 
-def _load_dotenv_files() -> None:
+def _load_dotenv_files() -> tuple[str, ...]:
     """Carrega .env do Wispbyte e da raiz, sem sobrescrever o ambiente do painel."""
     try:
-        from dotenv import load_dotenv
+        from ttsbot.config import load_env_file
     except Exception:
-        return
+        return ()
+    report: list[str] = []
     # O .env da pasta Wispbyte tem prioridade sobre o .env da raiz.
-    # Variaveis ja definidas no painel do Wispbyte nunca sao sobrescritas.
+    # Variaveis nao vazias ja definidas no painel nunca sao sobrescritas;
+    # variaveis ausentes ou vazias sao preenchidas pelo .env.
     for candidate in (HERE / ".env", ROOT / ".env"):
-        if candidate.is_file():
-            load_dotenv(candidate, override=False)
+        report.extend(load_env_file(candidate))
+    return tuple(report)
 
 
 def resolve_ffmpeg(*, which=None) -> str:
@@ -69,9 +72,10 @@ def resolve_ffmpeg(*, which=None) -> str:
 
 def prepare_environment() -> str:
     """Prepara sys.path, DATA_DIR e FFMPEG_PATH antes de carregar o bot da raiz."""
-    _load_dotenv_files()
+    global ENV_REPORT
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
+    ENV_REPORT = tuple(_load_dotenv_files() or ())
     if not os.getenv("DATA_DIR", "").strip():
         os.environ["DATA_DIR"] = str(HERE / "data")
     ffmpeg = resolve_ffmpeg()
@@ -97,6 +101,8 @@ def load_root_bot():
 
 def main() -> int:
     ffmpeg = prepare_environment()
+    for line in ENV_REPORT:
+        print(f"[wispbyte] {line}", flush=True)
     print(f"[wispbyte] FFmpeg: {ffmpeg}", flush=True)
     try:
         root_bot = load_root_bot()

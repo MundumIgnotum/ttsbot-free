@@ -110,6 +110,14 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
+def _unset_env(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
+    # Garante que o monkeypatch limpe variaveis gravadas direto em os.environ
+    # por load_env_file (delenv em chave ausente nao registra undo).
+    for key in keys:
+        monkeypatch.setenv(key, "temp")
+        monkeypatch.delenv(key, raising=False)
+
+
 def _servers_tuple(servers: Any) -> tuple[tuple[str, str], ...]:
     if isinstance(servers, dict):
         return tuple(servers.items())
@@ -233,7 +241,103 @@ def test_config_cluster_mode_aliases_and_clamps(
         )
 
 
-def test_bot_main_dispatches_cluster_mode(monkeypatch: pytest.MonkeyPatch):
+def test_config_loads_dotenv_and_fills_blank_panel_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _clear_env(monkeypatch)
+    _unset_env(
+        monkeypatch,
+        "DISCORD_TOKEN",
+        "BOT_SERVER_NAME",
+        "BOT_SERVER_SECRET",
+        "BOT_SYNC_SECRET",
+    )
+    (tmp_path / ".env").write_text(
+        "\n".join(
+            [
+                "DISCORD_TOKEN=file-token",
+                "BOT_NAME=ArquivoBot",
+                "BOT_SERVER_MODE=cluster",
+                "BOT_SERVER_NAME=acl",
+                "BOT_SERVER_SECRET=" + SECRET,
+                "BOT_SERVERS=wisp=https://wisp.test,acl=https://acl.test,nex=http://nex.test:2009",
+                "AUTH_SERVER_URL=https://auth.test",
+                "BOT_SYNC_SECRET=" + SECRET,
+            ]
+        )
+        + "\n",
+        encoding="utf-8-sig",
+    )
+    # Variaveis vazias (ou so espacos) no painel nao bloqueiam o .env.
+    monkeypatch.setenv("BOT_SERVER_MODE", "")
+    monkeypatch.setenv("BOT_SERVERS", "")
+    monkeypatch.setenv("AUTH_SERVER_URL", "   ")
+    # Variavel nao vazia no painel tem prioridade sobre o .env.
+    monkeypatch.setenv("BOT_NAME", "PainelBot")
+
+    cfg = Config.from_env(tmp_path)
+
+    assert cfg.is_cluster is True
+    assert cfg.bot_server_name == "acl"
+    assert [name for name, _ in cfg.bot_servers] == ["wisp", "acl", "nex"]
+    assert cfg.bot_server_secret == SECRET
+    assert cfg.auth_server_url == "https://auth.test"
+    assert cfg.bot_sync_secret == SECRET
+    assert cfg.token == "file-token"
+    assert cfg.bot_name == "PainelBot"
+    assert cfg.bot_server_pool_enabled is True
+
+    report = "\n".join(cfg.env_report)
+    assert (
+        f"Env file: {tmp_path / '.env'} (exists=True, keys=8, loaded=7, "
+        "filled_empty_env=3, kept_env=1)"
+    ) in report
+    for expected in (
+        "BOT_SERVER_MODE=env-empty->file",
+        "BOT_SERVERS=env-empty->file",
+        "AUTH_SERVER_URL=env-empty->file",
+        "BOT_SERVER_NAME=file",
+        "BOT_SERVER_SECRET=file",
+        "DISCORD_TOKEN=file",
+        "BOT_SYNC_SECRET=file",
+        "DATA_DIR=missing",
+    ):
+        assert expected in report
+    # O diagnostico nunca imprime valores (segredos, tokens, URLs).
+    assert SECRET not in report
+    assert "file-token" not in report
+    assert "auth.test" not in report
+
+
+def test_config_env_report_flags_missing_file_and_ignored_wispbyte_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _clear_env(monkeypatch)
+    cfg = Config.from_env(tmp_path)
+    assert cfg.env_report == (
+        f"Env file: {tmp_path / '.env'} (exists=False, keys=0, loaded=0, "
+        "filled_empty_env=0, kept_env=0)",
+    )
+    assert cfg.bot_server_mode == "bot"
+
+    wisp_env = tmp_path / "Wispbyte" / ".env"
+    wisp_env.parent.mkdir()
+    wisp_env.write_text("BOT_SERVER_MODE=cluster\n", encoding="utf-8")
+    cfg = Config.from_env(tmp_path)
+    # O bot.py da raiz nao le Wispbyte/.env; o aviso aponta o arquivo ignorado.
+    assert cfg.bot_server_mode == "bot"
+    assert cfg.env_report[0].startswith(f"Env file: {tmp_path / '.env'} (exists=False")
+    assert any(
+        line.startswith("Env note:")
+        and str(wisp_env) in line
+        and "only read by Wispbyte/bot.py" in line
+        for line in cfg.env_report
+    )
+
+
+def test_bot_main_dispatches_cluster_mode(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
     import bot as bot_module
     import ttsbot.cluster as cluster_module
 
@@ -250,9 +354,16 @@ def test_bot_main_dispatches_cluster_mode(monkeypatch: pytest.MonkeyPatch):
         return 0
 
     monkeypatch.setattr(cluster_module, "run_cluster", fake_run_cluster)
-    assert bot_module.main() == 0
+    with caplog.at_level("INFO", logger="ttsbot"):
+        assert bot_module.main() == 0
     assert called["config"].is_cluster is True
     assert called["config"].bot_server_name == "alpha"
+    assert "Env file:" in caplog.text
+    assert (
+        "Config: mode=cluster name=alpha servers=2 settings_sync=on secret=set "
+        "token=set auth_server=missing prefs_sync=off solo_fallback=on"
+    ) in caplog.text
+    assert SECRET not in caplog.text
 
 
 # ------------------------------------------------------------------ server pool
