@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+import traceback
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -37,6 +39,34 @@ EXTENSIONS: tuple[str, ...] = (
 UNKNOWN_ERROR_MESSAGE = (
     "An unknown error occurred, please report this on the support server!"
 )
+COMMAND_ERROR_LOG_NAME = "command_errors.log"
+
+
+def _error_detail(error: BaseException) -> str:
+    detail = f"{type(error).__name__}: {error}"
+    return " ".join(detail.splitlines())[:500]
+
+
+def _append_command_error_log(
+    config: Config, qualified: str, original: BaseException, error: BaseException
+) -> Path:
+    """Salva o traceback completo em data/command_errors.log (paineis as vezes omitem)."""
+    path = config.data_dir / COMMAND_ERROR_LOG_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+    lines = traceback.format_exception(type(error), error, error.__traceback__)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"===== {stamp} UTC command={qualified} =====\n")
+        handle.write(
+            f"Unhandled error in command {qualified}: {_error_detail(error)}\n"
+        )
+        handle.write("".join(lines))
+        if not lines or not lines[-1].endswith("\n"):
+            handle.write("\n")
+        if original is not error:
+            handle.write(f"Wrapper: {type(original).__name__}: {original}\n")
+        handle.write("\n")
+    return path
 
 
 def _pretty_permission(permission: str) -> str:
@@ -395,10 +425,18 @@ class TTSBot(commands.Bot):
                 )
             else:
                 log.error(
-                    "Unhandled error in command %s",
+                    "Unhandled error in command %s: %s",
                     qualified,
+                    _error_detail(error),
                     exc_info=(type(original), original, original.__traceback__),
                 )
+                try:
+                    path = _append_command_error_log(
+                        self.config, qualified, original, error
+                    )
+                    log.info("Saved command error traceback to %s", path)
+                except OSError as exc:
+                    log.warning("Could not save command error traceback: %s", exc)
                 await ui.send_error(ctx, UNKNOWN_ERROR_MESSAGE)
         except Exception:
             log.exception("Failed to send command error message")
