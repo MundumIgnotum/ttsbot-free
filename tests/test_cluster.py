@@ -49,6 +49,7 @@ from ttsbot.constants import BOT_SERVER_SECRET_HEADER
 from ttsbot.database import Database
 from ttsbot.server_pool import ServerPool
 from ttsbot.settings_sync import sync_state_path
+from ttsbot.worker_server import SECRET_KEY
 
 SECRET = "cluster-secret-0123456789abcdef"
 THREE_SERVERS = {
@@ -829,6 +830,71 @@ def test_cluster_snapshot_http_route(tmp_path: Path):
                 assert node._snapshot.key() == (1, 1)
 
     asyncio.run(run())
+
+
+def test_cluster_snapshot_route_handles_aborted_upload(tmp_path: Path):
+    clock = FakeClock()
+    cfg = make_config(tmp_path, "beta", THREE_SERVERS)
+    node = ClusterNode(cfg, clock=clock)
+
+    class _AbortingRequest:
+        """Par que abriu o POST /peer/snapshot e fechou a conexao no meio do corpo."""
+
+        def __init__(self) -> None:
+            self.app = {SECRET_KEY: SECRET}
+            self.headers = {
+                BOT_SERVER_SECRET_HEADER: SECRET,
+                PEER_HEADER_TERM: "3",
+                PEER_HEADER_SEQ: "1",
+                PEER_HEADER_SHA256: "0" * 64,
+                PEER_HEADER_SOURCE: "alpha",
+            }
+            self.remote = "203.0.113.10"
+
+        async def read(self) -> bytes:
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    response = asyncio.run(node._route_snapshot(_AbortingRequest()))
+    assert response.status == 400
+    assert json.loads(response.text) == {
+        "ok": False,
+        "error": "connection closed while receiving snapshot",
+    }
+    assert node._snapshot == SnapshotInfo()
+
+
+async def test_snapshot_push_to_all_skips_peers_already_being_pushed(tmp_path: Path):
+    clock = FakeClock()
+    cfg = make_config(tmp_path, "alpha", THREE_SERVERS)
+    leader = ClusterNode(cfg, clock=clock)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def fake_push(peer, data, info):
+        calls.append(peer.name)
+        started.set()
+        await release.wait()
+        return {"ok": True, "term": info.term}
+
+    leader._push_snapshot_to_peer = fake_push  # type: ignore[method-assign]
+    info = SnapshotInfo(term=2, seq=1, sha256="0" * 64, size=4, source="alpha")
+    first = asyncio.create_task(leader._push_snapshot_to_all(b"data", info))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        # Enquanto o envio anterior nao termina, outro publish nao empilha uploads.
+        await asyncio.wait_for(leader._push_snapshot_to_all(b"data", info), timeout=1.0)
+        assert leader._pushing == {"beta", "gamma"}
+    finally:
+        release.set()
+    await first
+    assert sorted(calls) == ["beta", "gamma"]
+    assert leader._pushing == set()
+
+    # Depois que o envio termina, o proximo publish volta a enviar para todos.
+    calls.clear()
+    await leader._push_snapshot_to_all(b"data", info)
+    assert sorted(calls) == ["beta", "gamma"]
 
 
 # ---------------------------------------------------------- snapshot replication

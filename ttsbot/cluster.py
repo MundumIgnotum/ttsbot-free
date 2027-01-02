@@ -528,7 +528,22 @@ class ClusterNode:
         source = (request.headers.get(PEER_HEADER_SOURCE) or "").strip()[:60]
         if term < 0 or seq < 0 or len(sha) != 64:
             return web.json_response({"ok": False, "error": "invalid snapshot headers"}, status=400)
-        body = await request.read()
+        try:
+            body = await request.read()
+        except (OSError, aiohttp.ClientError) as exc:
+            # O lider pode desistir no meio do envio (timeout, reinicio do no ou
+            # queda de rede). Nao e erro deste servidor: sem este catch o aiohttp
+            # despeja um traceback inteiro no console a cada envio abortado.
+            log.debug(
+                "Cluster node '%s' dropped an incomplete snapshot upload from %s: %s",
+                self.self_name,
+                request.remote or "?",
+                exc,
+            )
+            return web.json_response(
+                {"ok": False, "error": "connection closed while receiving snapshot"},
+                status=400,
+            )
         if len(body) > MAX_SNAPSHOT_BYTES:
             return web.json_response({"ok": False, "error": "snapshot too large"}, status=413)
         if hashlib.sha256(body).hexdigest() != sha:
@@ -1135,11 +1150,24 @@ class ClusterNode:
             self._pushing.discard(peer.name)
 
     async def _push_snapshot_to_all(self, data: bytes, info: SnapshotInfo) -> None:
-        others = self.others
-        results = await asyncio.gather(
-            *(self._push_snapshot_to_peer(peer, data, info) for peer in others),
-            return_exceptions=True,
-        )
+        # Um envio por par de cada vez: se o batimento ja agendou um push para
+        # este par (por exemplo, porque o anterior esta lento), nao empilha outro.
+        targets: list[Peer] = []
+        for peer in self.others:
+            if peer.name in self._pushing:
+                continue
+            self._pushing.add(peer.name)
+            targets.append(peer)
+        if not targets:
+            return
+        try:
+            results = await asyncio.gather(
+                *(self._push_snapshot_to_peer(peer, data, info) for peer in targets),
+                return_exceptions=True,
+            )
+        finally:
+            for peer in targets:
+                self._pushing.discard(peer.name)
         highest = self.term
         for res in results:
             if isinstance(res, dict):

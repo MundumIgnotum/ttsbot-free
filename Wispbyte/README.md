@@ -278,6 +278,9 @@ Como interpretar:
 | Cluster para com `BOT_SERVER_NAME '...' is not in BOT_SERVERS` | O nome deste nó não está na lista `BOT_SERVERS` (ou está com outro nome). | Use em `BOT_SERVER_NAME` exatamente um dos nomes de `BOT_SERVERS`; a lista precisa incluir todos os nós, inclusive este. |
 | Cluster para com `DISCORD_TOKEN is required on every cluster node...` | O nó pode hospedar o bot (`BOT_CLUSTER_CAN_LEAD=1`, padrão) mas está sem `DISCORD_TOKEN`. | Cadastre o `DISCORD_TOKEN` (o mesmo bot nos 3 nós) ou use `BOT_CLUSTER_CAN_LEAD=0` em nós que só votam/geram TTS. |
 | Bot não volta sozinho depois que um nó cai no modo cluster | Menos de 3 nós (com 2, os dois precisam estar no ar) ou os nós não se enxergam (URL errada/porta fechada). | Use 3 nós e teste `GET https://<url-do-no>/peer/status` com o cabeçalho `X-Bot-Server-Secret`; todos precisam se alcançar. |
+| Cluster: `Settings sync request to ... failed` | Outro nó de `BOT_SERVERS` está fora do ar ou inacessível (o aviso repete no máximo a cada 60 s). | O bot continua funcionando e tenta de novo; confira o painel/URL do nó citado. |
+| Cluster: `ConnectionResetError` / `Error handling request ... /peer/snapshot` | Outro nó desistiu de enviar o snapshot no meio (timeout, reinício ou queda de rede). | Faça Pull e reinicie: o envio abortado não gera mais traceback (fica só em DEBUG). Se repetir muito, verifique a rede do nó que envia. |
+| Cluster: bot trocando de nó toda hora (`stopped being the bot host`, `term` alto) | Nó lento/instável perdeu o quórum (o aluguel de 6 s é curto para hosts grátis atrás de proxy). | Use `BOT_CLUSTER_HEARTBEAT_SECONDS=3` e `BOT_CLUSTER_LEASE_SECONDS=15` nos 3 nós (failover ~15–17 s) e `BOT_CLUSTER_CAN_LEAD=0` no nó mais fraco (ex.: ACLClouds grátis). |
 | Servidor parado por CPU | Média de CPU acima do limite do plano grátis. | Reduza o uso simultâneo de voz, use mensagens mais curtas ou migre para plano pago/VPS. |
 
 ## Testar localmente

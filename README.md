@@ -795,6 +795,12 @@ DISCORD_TOKEN=seu_token_aqui    # em todo nó que pode hospedar o bot (veja BOT_
   durante a troca) e os seguidores elegem outro em cerca de `BOT_CLUSTER_LEASE_SECONDS` + alguns décimos de segundo
   (padrão ~6–8 s); se nenhum outro nó responder por mais que a carência, ele volta a assumir sozinho pelo fallback
   solo.
+- **Estabilidade em servidores lentos/instáveis:** o aluguel padrão (6 s) é curto para hosts grátis atrás de proxy; se
+  o bot ficar trocando de nó toda hora (`stopped being the bot host`, `term` subindo rápido), aumente
+  `BOT_CLUSTER_HEARTBEAT_SECONDS=3` e `BOT_CLUSTER_LEASE_SECONDS=15` em todos os nós (o failover passa a levar
+  ~15–17 s, mas há bem menos trocas por engasgos) e use `BOT_CLUSTER_CAN_LEAD=0` no nó mais fraco (ex.: ACLClouds
+  grátis) para o bot não ir parar nele. `Settings sync request ... failed` e envios de snapshot abortados
+  (`/peer/snapshot`) são só o outro nó fora do ar ou lento: o bot continua funcionando e tenta de novo sozinho.
 - **Banco replicado:** o líder envia snapshots consistentes do SQLite (`DATA_DIR/ttsbot.db`) aos seguidores quando o
   banco muda e ao assumir um novo mandato; quem ganhar a eleição restaura o snapshot mais novo **antes** de conectar
   o bot. Alterações feitas nos últimos segundos antes de uma queda brusca (entre dois snapshots) podem se perder;
